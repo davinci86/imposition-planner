@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { PDFDocument } from "pdf-lib";
 
 /**
  * Imposition Planner — V5.9
@@ -184,6 +185,11 @@ function m2(n: number) {
   return `${Number(n.toFixed(2))} m²`;
 }
 
+// PDF usa i punti tipografici (1 pt = 1/72 pollice); l'app lavora in mm.
+const PT_PER_MM = 72 / 25.4;
+const MM_PER_PT = 25.4 / 72;
+const BLEED_MATCH_TOLERANCE_MM = 1;
+
 function openFromClosed(w: number, h: number) {
   // Regola corretta:
   // il formato aperto raddoppia sempre la base/larghezza.
@@ -273,6 +279,15 @@ export default function App() {
 
   const [qtyCommercial, setQtyCommercial] = useState(100);
   const [printSidesCommercial, setPrintSidesCommercial] = useState<PrintSides>(1);
+
+  const [clientPdfFile, setClientPdfFile] = useState<File | null>(null);
+  const [clientPdfMeta, setClientPdfMeta] = useState<{
+    pageCount: number;
+    pages: { wMm: number; hMm: number }[];
+  } | null>(null);
+  const [bleedOverride, setBleedOverride] = useState<"auto" | "yes" | "no">("auto");
+  const [imposeBusy, setImposeBusy] = useState(false);
+  const [imposeError, setImposeError] = useState<string | null>(null);
 
   const [copies, setCopies] = useState(100);
   const [facciate, setFacciate] = useState(64);
@@ -600,6 +615,134 @@ export default function App() {
   function deletePaper(id: string) {
     setPapers((prev) => prev.filter((p) => p.id !== id));
     setConfirmDeletePaperId(null);
+  }
+
+  async function handleClientPdfUpload(file: File | null) {
+    setImposeError(null);
+    setClientPdfFile(file);
+    setClientPdfMeta(null);
+    if (!file) return;
+
+    try {
+      const bytes = await file.arrayBuffer();
+      const srcDoc = await PDFDocument.load(bytes);
+      const pages = srcDoc.getPages();
+      const pageMeta = pages.slice(0, 2).map((p) => {
+        const { width, height } = p.getSize();
+        return { wMm: width * MM_PER_PT, hMm: height * MM_PER_PT };
+      });
+      setClientPdfMeta({ pageCount: pages.length, pages: pageMeta });
+    } catch (e: any) {
+      setImposeError(
+        "Impossibile leggere il PDF caricato (file danneggiato o non valido)."
+      );
+    }
+  }
+
+  // Determina se una pagina del cliente include già l'abbondanza,
+  // confrontandone le dimensioni con quelle attese dal montaggio
+  // (con bleed = unitW/unitH, senza bleed = contentW/contentH).
+  function pageIncludesBleed(
+    srcWmm: number,
+    srcHmm: number,
+    unitW: number,
+    unitH: number,
+    contentW: number,
+    contentH: number
+  ): boolean {
+    if (bleedOverride === "yes") return true;
+    if (bleedOverride === "no") return false;
+
+    const t = BLEED_MATCH_TOLERANCE_MM;
+    const matchesUnit =
+      Math.abs(srcWmm - unitW) < t && Math.abs(srcHmm - unitH) < t;
+    const matchesTrim =
+      Math.abs(srcWmm - contentW) < t && Math.abs(srcHmm - contentH) < t;
+
+    if (matchesUnit) return true;
+    if (matchesTrim) return false;
+    // Non corrisponde a nessuna delle due misure attese: scelta prudente,
+    // meglio non "inventare" abbondanza che il file non ha davvero.
+    return false;
+  }
+
+  async function generateImposedPdf() {
+    setImposeError(null);
+
+    const ev = evalCommercial[0];
+    if (!clientPdfFile) {
+      setImposeError("Carica prima il PDF del cliente.");
+      return;
+    }
+    if (!ev || ev.bestFit.nUp <= 0) {
+      setImposeError(
+        "Nessun montaggio valido per il foglio selezionato: sistema prima il formato/foglio."
+      );
+      return;
+    }
+
+    setImposeBusy(true);
+    try {
+      const srcBytes = await clientPdfFile.arrayBuffer();
+      const srcDoc = await PDFDocument.load(srcBytes);
+      const srcPages = srcDoc.getPages();
+      const nSides = Math.min(srcPages.length, 2); // fronte, ed eventuale retro
+
+      const outDoc = await PDFDocument.create();
+      const sheetWpt = ev.sheet.w * PT_PER_MM;
+      const sheetHpt = ev.sheet.h * PT_PER_MM;
+
+      for (let side = 0; side < nSides; side++) {
+        const [embedded] = await outDoc.embedPdf(srcBytes, [side]);
+        const outPage = outDoc.addPage([sheetWpt, sheetHpt]);
+
+        const srcSize = srcPages[side].getSize();
+        const srcWmm = srcSize.width * MM_PER_PT;
+        const srcHmm = srcSize.height * MM_PER_PT;
+
+        for (const pl of ev.bestFit.placements) {
+          const includesBleed = pageIncludesBleed(
+            srcWmm,
+            srcHmm,
+            pl.unitW,
+            pl.unitH,
+            pl.contentW,
+            pl.contentH
+          );
+
+          const drawWmm = includesBleed ? pl.unitW : pl.contentW;
+          const drawHmm = includesBleed ? pl.unitH : pl.contentH;
+          const offsetXmm = includesBleed ? pl.x : pl.x + bleed;
+          const offsetYmm = includesBleed ? pl.y : pl.y + bleed;
+
+          const wPt = drawWmm * PT_PER_MM;
+          const hPt = drawHmm * PT_PER_MM;
+          const xPt = offsetXmm * PT_PER_MM;
+          // Il nostro "y" è misurato dall'alto del foglio; il PDF ha
+          // l'origine in basso a sinistra, quindi va ribaltato.
+          const yPt = sheetHpt - offsetYmm * PT_PER_MM - hPt;
+
+          outPage.drawPage(embedded, { x: xPt, y: yPt, width: wPt, height: hPt });
+        }
+      }
+
+      const outBytes = await outDoc.save();
+      const blob = new Blob([outBytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `imposizione_${ev.sheet.name}_${qtyCommercial}pz.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setImposeError(
+        "Errore durante la generazione del PDF: " + (e?.message || "sconosciuto")
+      );
+    } finally {
+      setImposeBusy(false);
+    }
   }
 
   function SheetSVG({
@@ -1230,9 +1373,11 @@ export default function App() {
           )}
 
           <h2 className="text-lg font-semibold pt-2">Parametri di montaggio</h2>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3">
             <div>
-              <label className="block text-xs text-gray-600">Margine X</label>
+              <label className="block text-xs text-gray-600">
+                Margine orizzontale (bordo sx + dx)
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1240,10 +1385,16 @@ export default function App() {
                 onChange={(e) => setMarginX(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Spazio vuoto dal bordo sinistro e dal bordo destro del foglio
+                macchina (stesso valore su entrambi i lati).
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs text-gray-600">Margine Y</label>
+              <label className="block text-xs text-gray-600">
+                Margine verticale (bordo sopra + sotto)
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1251,10 +1402,16 @@ export default function App() {
                 onChange={(e) => setMarginY(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Spazio vuoto dal bordo superiore e da quello inferiore del
+                foglio (stesso valore su entrambi i lati).
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs text-gray-600">Abbondanza</label>
+              <label className="block text-xs text-gray-600">
+                Abbondanza / bleed (per singolo lato del pezzo)
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1262,10 +1419,17 @@ export default function App() {
                 onChange={(e) => setBleed(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Quanto ogni pezzo "sborda" oltre la propria linea di taglio,
+                su ciascuno dei 4 lati. Riduce quanti pezzi entrano nel
+                foglio.
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs text-gray-600">Distanza X</label>
+              <label className="block text-xs text-gray-600">
+                Distanza tra pezzi — orizzontale
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1273,10 +1437,16 @@ export default function App() {
                 onChange={(e) => setGapX(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Spazio vuoto tra una colonna di pezzi e quella affiancata
+                (canale di taglio orizzontale).
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs text-gray-600">Distanza Y</label>
+              <label className="block text-xs text-gray-600">
+                Distanza tra pezzi — verticale
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1284,10 +1454,16 @@ export default function App() {
                 onChange={(e) => setGapY(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Spazio vuoto tra una riga di pezzi e quella sotto/sopra
+                (canale di taglio verticale).
+              </p>
             </div>
 
             <div>
-              <label className="block text-xs text-gray-600">Margine sicurezza</label>
+              <label className="block text-xs text-gray-600">
+                Margine di sicurezza interno al pezzo
+              </label>
               <input
                 type="number"
                 className="w-full border rounded px-2 py-1"
@@ -1295,11 +1471,18 @@ export default function App() {
                 onChange={(e) => setSafety(Math.max(0, Number(e.target.value)))}
                 min={0}
               />
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Zona di rispetto per testi/elementi critici, dentro il
+                bordo di taglio di ogni pezzo (solo indicativo in anteprima,
+                non riduce la resa).
+              </p>
             </div>
           </div>
 
           <p className="text-[11px] text-gray-500">
-            Incluso bordo macchina fisso: {EDGE_MARGIN} mm.
+            Ai margini orizzontale/verticale si aggiunge sempre un bordo
+            macchina fisso di {EDGE_MARGIN} mm per lato (zona di presa
+            pinza), non modificabile.
           </p>
 
           <h2 className="text-lg font-semibold pt-2">Scelta foglio macchina</h2>
@@ -1449,8 +1632,120 @@ export default function App() {
                   return <PhysicalError dims={dimsClosed} />;
                 }
 
+                const ev = list[0];
+
                 return (
                   <div className="space-y-4">
+                    <div className="rounded-lg border border-dashed border-slate-300 p-3 space-y-2 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-semibold">
+                          Imposizione PDF <span className="text-gray-400">(beta)</span>
+                        </h3>
+                        <span className="text-[11px] text-gray-500">
+                          usa il foglio/montaggio "best": {ev.sheet.name} ·{" "}
+                          {ev.bestFit === ev.fitPortrait ? "verticale" : "orizzontale"} (resa{" "}
+                          {ev.nUp})
+                        </span>
+                      </div>
+
+                      <input
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        className="text-sm"
+                        onChange={(e) =>
+                          handleClientPdfUpload(e.target.files ? e.target.files[0] : null)
+                        }
+                      />
+
+                      {clientPdfMeta && (
+                        <div className="text-xs text-gray-700 space-y-1">
+                          <div>
+                            Pagine rilevate: <b>{clientPdfMeta.pageCount}</b>
+                            {clientPdfMeta.pageCount > 2 &&
+                              " (verranno usate solo le prime 2: fronte e retro)"}
+                          </div>
+                          {clientPdfMeta.pages.map((p, i) => {
+                            const includesBleed = pageIncludesBleed(
+                              p.wMm,
+                              p.hMm,
+                              ev.bestFit.placements[0]?.unitW ?? 0,
+                              ev.bestFit.placements[0]?.unitH ?? 0,
+                              ev.bestFit.placements[0]?.contentW ?? 0,
+                              ev.bestFit.placements[0]?.contentH ?? 0
+                            );
+                            const noMatch =
+                              !includesBleed &&
+                              bleedOverride === "auto" &&
+                              Math.abs(
+                                p.wMm - (ev.bestFit.placements[0]?.contentW ?? 0)
+                              ) > BLEED_MATCH_TOLERANCE_MM &&
+                              Math.abs(
+                                p.wMm - (ev.bestFit.placements[0]?.unitW ?? 0)
+                              ) > BLEED_MATCH_TOLERANCE_MM;
+
+                            return (
+                              <div key={i}>
+                                {i === 0 ? "Fronte" : "Retro"}: {mm(p.wMm)} × {mm(p.hMm)} —{" "}
+                                {noMatch ? (
+                                  <span className="text-amber-700">
+                                    ⚠ dimensioni non corrispondono al formato impostato,
+                                    verifica manualmente
+                                  </span>
+                                ) : includesBleed ? (
+                                  <span className="text-emerald-700">
+                                    ✓ include già l'abbondanza
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700">
+                                    ⚠ solo al vivo, nessuna abbondanza — rischio filo
+                                    bianco al taglio
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] text-gray-600">
+                          Abbondanza nel file cliente
+                        </label>
+                        <select
+                          className="border rounded px-2 py-1 text-xs"
+                          value={bleedOverride}
+                          onChange={(e) =>
+                            setBleedOverride(e.target.value as "auto" | "yes" | "no")
+                          }
+                        >
+                          <option value="auto">Rileva automaticamente</option>
+                          <option value="yes">Sì, è già inclusa</option>
+                          <option value="no">No, solo al vivo</option>
+                        </select>
+                      </div>
+
+                      {imposeError && (
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-1">
+                          {imposeError}
+                        </div>
+                      )}
+
+                      <button
+                        onClick={generateImposedPdf}
+                        disabled={!clientPdfFile || imposeBusy}
+                        className="text-sm px-3 py-1 rounded bg-slate-900 text-white disabled:opacity-40"
+                      >
+                        {imposeBusy ? "Generazione…" : "Genera PDF di imposizione"}
+                      </button>
+
+                      <div className="text-[11px] text-gray-500">
+                        Genera un unico foglio impaginato (1 pagina, o 2 se il file ha
+                        fronte/retro) da usare come matrice di stampa — non un file per
+                        ogni copia. Nessuna rotazione automatica: se il file cliente ha
+                        un orientamento diverso dal montaggio, va corretto a monte.
+                      </div>
+                    </div>
+
                     {list.slice(0, 6).map((ev, idx) => (
                       <div
                         key={ev.sheet.id}
