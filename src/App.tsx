@@ -18,6 +18,7 @@ import {
 import { PaperForm, PaperLibrary, PaperPicker } from "./PaperLibrary";
 import { SheetLibrary } from "./SheetLibrary";
 import { FormatPicker } from "./FormatPicker";
+import { FrontBackPreview, MontageLegend, SheetDrawing, isTurned } from "./SheetDrawing";
 import { VG7_PAPERS } from "./data/vg7Papers";
 
 /**
@@ -822,6 +823,7 @@ export default function App() {
     isUsed,
     sheetsForThisFit,
     passesForThisFit,
+    artDims,
   }: {
     sheet: Sheet;
     fit: GridFit;
@@ -829,6 +831,8 @@ export default function App() {
     isUsed?: boolean;
     sheetsForThisFit?: number;
     passesForThisFit?: number;
+    /** Misure del lavoro come impostate (per capire se è ruotato). */
+    artDims?: { w: number; h: number };
   }) {
     const maxPx = 620 * zoom;
     const scale = Math.min(maxPx / sheet.w, maxPx / sheet.h);
@@ -884,54 +888,18 @@ export default function App() {
           </div>
         )}
 
-        <svg
-          width={sheet.w * scale}
-          height={sheet.h * scale}
-          viewBox={`0 0 ${sheet.w} ${sheet.h}`}
-          className={`border shadow-sm bg-white ${isUsed ? "ring-2 ring-emerald-400" : ""}`}
-        >
-          <rect x={0} y={0} width={sheet.w} height={sheet.h} fill="#f8fafc" stroke="#94a3b8" />
-
-          <rect
-            x={marginX + EDGE_MARGIN}
-            y={marginY + EDGE_MARGIN}
-            width={Math.max(0, sheet.w - 2 * (marginX + EDGE_MARGIN))}
-            height={Math.max(0, sheet.h - 2 * (marginY + EDGE_MARGIN))}
-            fill="none"
-            stroke="#cbd5e1"
-            strokeDasharray="6 6"
-          />
-
-          {fit.placements.map((p, i) => (
-            <g key={i}>
-              <rect
-                x={p.x}
-                y={p.y}
-                width={p.unitW}
-                height={p.unitH}
-                fill="#e5e7eb"
-                stroke="#9ca3af"
-              />
-              <rect
-                x={p.x + bleed}
-                y={p.y + bleed}
-                width={p.contentW}
-                height={p.contentH}
-                fill="#9ca3af"
-                stroke="#6b7280"
-              />
-              <rect
-                x={p.x + bleed + safety}
-                y={p.y + bleed + safety}
-                width={Math.max(0, p.contentW - 2 * safety)}
-                height={Math.max(0, p.contentH - 2 * safety)}
-                fill="none"
-                stroke="#0ea5e9"
-                strokeDasharray="4 4"
-              />
-            </g>
-          ))}
-        </svg>
+        <SheetDrawing
+          sheet={sheet}
+          fit={fit}
+          bleed={bleed}
+          safety={safety}
+          marginX={marginX}
+          marginY={marginY}
+          widthPx={sheet.w * scale}
+          heightPx={sheet.h * scale}
+          turned={isTurned(fit, artDims)}
+          chosen={isUsed}
+        />
       </div>
     );
   }
@@ -1655,6 +1623,7 @@ export default function App() {
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <SheetSVG
+                            artDims={dimsClosed}
                             sheet={ev.sheet}
                             fit={ev.fitPortrait}
                             label="Montaggio verticale"
@@ -1671,6 +1640,7 @@ export default function App() {
                             }
                           />
                           <SheetSVG
+                            artDims={dimsClosed}
                             sheet={ev.sheet}
                             fit={ev.fitLandscape}
                             label="Montaggio orizzontale"
@@ -1687,6 +1657,26 @@ export default function App() {
                             }
                           />
                         </div>
+
+                        {idx === 0 && (
+                          <div className="mt-3 flex flex-wrap items-start gap-6">
+                            {printSidesCommercial === 2 && (
+                              <FrontBackPreview
+                                sheet={ev.sheet}
+                                fit={ev.bestFit}
+                                bleed={bleed}
+                                marginX={marginX}
+                                marginY={marginY}
+                                turned={isTurned(ev.bestFit, dimsClosed)}
+                                backMode={backMode}
+                              />
+                            )}
+                            <div className="flex-1 min-w-[280px] space-y-1">
+                              <div className="text-xs font-semibold text-slate-800">Legenda</div>
+                              <MontageLegend />
+                            </div>
+                          </div>
+                        )}
 
                         <div className="text-xs text-gray-600 mt-1">
                           Formula fogli: ceil({ev.qty} / {ev.nUp}) · Formula passate:{" "}
@@ -1811,6 +1801,7 @@ export default function App() {
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               <SheetSVG
+                                artDims={interiorDims}
                                 sheet={best.sheet}
                                 fit={best.fitPortrait}
                                 label="Montaggio verticale"
@@ -1827,6 +1818,7 @@ export default function App() {
                                 }
                               />
                               <SheetSVG
+                                artDims={interiorDims}
                                 sheet={best.sheet}
                                 fit={best.fitLandscape}
                                 label="Montaggio orizzontale"
@@ -1843,6 +1835,8 @@ export default function App() {
                                 }
                               />
                             </div>
+
+                            <MontageLegend />
 
                             <div className="text-sm">
                               Fogli necessari (best):{" "}
@@ -1920,6 +1914,7 @@ export default function App() {
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               <SheetSVG
+                                artDims={coverDims}
                                 sheet={best.sheet}
                                 fit={best.fitPortrait}
                                 label="Montaggio verticale"
@@ -1936,6 +1931,7 @@ export default function App() {
                                 }
                               />
                               <SheetSVG
+                                artDims={coverDims}
                                 sheet={best.sheet}
                                 fit={best.fitLandscape}
                                 label="Montaggio orizzontale"
@@ -1952,6 +1948,8 @@ export default function App() {
                                 }
                               />
                             </div>
+
+                            <MontageLegend />
 
                             <div className="text-sm">
                               Fogli necessari (best):{" "}
