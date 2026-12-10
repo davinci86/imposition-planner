@@ -1975,44 +1975,65 @@ function CoverSpread({
   ];
   const total = parts.reduce((s, p) => s + p.w, 0);
   if (!(total > 0) || !(h > 0)) return null;
+  // Scala unica per base e altezza: il disegno è in proporzione reale.
   const VW = 1000;
   const k = VW / total;
-  const H = Math.min(200, h * k);
-  const ky = H / h;
+  const H = h * k;
+  const PAD_L = 34; // spazio per la quota dell'altezza
+  const PAD_B = 48; // spazio per le quote delle larghezze
+  const fmtMm = (n: number) => Number(n.toFixed(1)).toLocaleString("it-IT");
   let x = 0;
   return (
     <div className="mt-4">
       <div className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">
-        Copertina stesa (mm)
+        Copertina stesa (in scala, mm)
       </div>
-      <svg viewBox={`-4 -4 ${VW + 8} ${H + 48}`} className="w-full max-w-3xl">
+      <svg
+        viewBox={`${-PAD_L} -6 ${VW + PAD_L + 6} ${H + PAD_B + 6}`}
+        className="w-full max-w-3xl h-auto max-h-[420px]"
+        preserveAspectRatio="xMinYMin meet"
+      >
         {parts.map((p, i) => {
           const x0 = x;
-          x += p.w * k;
-          const narrow = p.w * k < 46;
+          const pw = p.w * k;
+          x += pw;
           return (
             <g key={i}>
-              <rect x={x0} y={0} width={p.w * k} height={h * ky} fill={p.tone} stroke="#64748b" strokeWidth={1} />
-              {!narrow && (
-                <text x={x0 + (p.w * k) / 2} y={(h * ky) / 2} textAnchor="middle" fontSize={18} fill="#475569">
+              <rect x={x0} y={0} width={pw} height={H} fill={p.tone} stroke="#64748b" strokeWidth={1} />
+              {pw >= 46 && (
+                <text x={x0 + pw / 2} y={H / 2} textAnchor="middle" dominantBaseline="middle" fontSize={18} fill="#475569">
                   {p.label}
                 </text>
               )}
               <text
-                x={x0 + (p.w * k) / 2}
-                y={h * ky + 20}
+                x={x0 + pw / 2}
+                y={H + 20}
                 textAnchor="middle"
                 fontSize={16}
                 fill="#0f172a"
                 fontWeight={p.label === "Dorso" ? 700 : 400}
               >
-                {Number(p.w.toFixed(1)).toLocaleString("it-IT")}
+                {fmtMm(p.w)}
               </text>
             </g>
           );
         })}
-        <text x={VW / 2} y={h * ky + 42} textAnchor="middle" fontSize={15} fill="#64748b">
-          Totale {Number(total.toFixed(1)).toLocaleString("it-IT")} × {h}
+        {/* quota altezza */}
+        <line x1={-14} y1={0} x2={-14} y2={H} stroke="#94a3b8" strokeWidth={1} />
+        <line x1={-20} y1={0} x2={-8} y2={0} stroke="#94a3b8" strokeWidth={1} />
+        <line x1={-20} y1={H} x2={-8} y2={H} stroke="#94a3b8" strokeWidth={1} />
+        <text
+          x={-20}
+          y={H / 2}
+          textAnchor="middle"
+          fontSize={16}
+          fill="#0f172a"
+          transform={`rotate(-90 -20 ${H / 2})`}
+        >
+          {fmtMm(h)}
+        </text>
+        <text x={VW / 2} y={H + 42} textAnchor="middle" fontSize={15} fill="#64748b">
+          Totale {fmtMm(total)} × {fmtMm(h)}
         </text>
       </svg>
     </div>
