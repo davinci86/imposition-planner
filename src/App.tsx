@@ -16,6 +16,7 @@ import {
 } from "./ui";
 import { PaperForm, PaperLibrary, PaperPicker } from "./PaperLibrary";
 import { SheetLibrary } from "./SheetLibrary";
+import { FormatPicker } from "./FormatPicker";
 
 /**
  * Imposition Planner — V6.0
@@ -23,7 +24,7 @@ import { SheetLibrary } from "./SheetLibrary";
  * Novità V6.1 (interfaccia):
  * - Nuova grafica: intestazione, schede "Calcolo / Archivio carte / Fogli".
  * - Maschere guidate a passi, campi numerici con unità e virgola,
- *   formati rapidi, rotazione base/altezza (niente più scambio mentre
+ *   formati rapidi (ISO, libri, nostri formati salvabili), rotazione base/altezza (niente più scambio mentre
  *   si digita), facciate con correzione al multiplo di 4.
  * - Archivio carte: modifica, ricerca, spessore in µm / mm / mano,
  *   controllo di plausibilità, incolla da Excel, esporta CSV.
@@ -126,21 +127,6 @@ const ISO_SIZES: Record<string, { w: number; h: number }> = {
   A6: { w: 105, h: 148 },
   A7: { w: 74, h: 105 },
 };
-
-// Formati rapidi (chiuso, verticale). I non ISO sono i formati
-// editoriali più comuni: da adattare ai formati abituali di Leonardo.
-const FORMAT_PRESETS: Array<{ key: string; w: number; h: number }> = [
-  { key: "A3", w: 297, h: 420 },
-  { key: "A4", w: 210, h: 297 },
-  { key: "A5", w: 148, h: 210 },
-  { key: "A6", w: 105, h: 148 },
-  { key: "12×17", w: 120, h: 170 },
-  { key: "14×21", w: 140, h: 210 },
-  { key: "15×21", w: 150, h: 210 },
-  { key: "17×24", w: 170, h: 240 },
-  { key: "21×21", w: 210, h: 210 },
-  { key: "24×30", w: 240, h: 300 },
-];
 
 const DEFAULT_SHEETS: Sheet[] = [
   { id: "sra3", name: "SRA3 (320×450)", w: 320, h: 450 },
@@ -967,9 +953,6 @@ export default function App() {
   const editorial = productType === "editoriale" ? editorialDimsAndQty() : null;
   const facLower = Math.max(4, Math.floor(facciate / 4) * 4);
   const facUpper = Math.max(4, Math.ceil(facciate / 4) * 4);
-  const activePreset = FORMAT_PRESETS.find(
-    (p) => (p.w === prodW && p.h === prodH) || (p.w === prodH && p.h === prodW)
-  );
   const isLandscape = prodW > prodH;
   const flapMmNow = getFlapMm();
 
@@ -1101,28 +1084,14 @@ export default function App() {
             }
           >
             <div className="space-y-3">
-              <div className="flex flex-wrap gap-1.5">
-                {FORMAT_PRESETS.map((p) => (
-                  <Chip
-                    key={p.key}
-                    active={activePreset?.key === p.key}
-                    title={`${p.w} × ${p.h} mm`}
-                    onClick={() => {
-                      // mantiene l'orientamento attuale
-                      if (isLandscape) {
-                        setProdW(Math.max(p.w, p.h));
-                        setProdH(Math.min(p.w, p.h));
-                      } else {
-                        setProdW(p.w);
-                        setProdH(p.h);
-                      }
-                    }}
-                  >
-                    {p.key}
-                  </Chip>
-                ))}
-                {!activePreset && <Chip active>Personalizzato</Chip>}
-              </div>
+              <FormatPicker
+                w={prodW}
+                h={prodH}
+                onPick={(w, h) => {
+                  setProdW(w);
+                  setProdH(h);
+                }}
+              />
               <div className="grid grid-cols-[1fr_auto_1fr] gap-2 items-end">
                 <NumberField
                   label="Base"
