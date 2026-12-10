@@ -17,6 +17,7 @@ import {
 import { PaperForm, PaperLibrary, PaperPicker } from "./PaperLibrary";
 import { SheetLibrary } from "./SheetLibrary";
 import { FormatPicker } from "./FormatPicker";
+import { VG7_PAPERS } from "./data/vg7Papers";
 
 /**
  * Imposition Planner — V6.0
@@ -153,26 +154,14 @@ const LS_KEY_PAPERS_LEGACY = "impo_planner_v59_papers";
 
 const EDGE_MARGIN = 0.5;
 
-// Libreria di partenza: gli stessi valori usati finora come default fissi,
-// ora censiti come voci normali della libreria (modificabili/eliminabili).
-const DEFAULT_PAPERS: Paper[] = [
-  {
-    id: "pat-opaca-170",
-    family: "Patinata",
-    manufacturer: "",
-    name: "Patinata Opaca 170",
-    grammage: 170,
-    caliperUm: 200,
-  },
-  {
-    id: "pat-opaca-300",
-    family: "Patinata",
-    manufacturer: "",
-    name: "Patinata Opaca 300 (copertina)",
-    grammage: 300,
-    caliperUm: 280,
-  },
-];
+// Libreria di partenza: archivio carte di Leonardo da VG7.
+const DEFAULT_PAPERS: Paper[] = VG7_PAPERS;
+const DEFAULT_INTERIOR_PAPER_ID = "vg7-serimax-lecta-80";
+const DEFAULT_COVER_PAPER_ID =
+  "vg7-classic-matt-patinata-opaca-symbol-freelife-satin-fedrigoni-300";
+// Carte di prova delle versioni ≤ 6.0 e flag di unione con VG7.
+const OLD_DEFAULT_PAPER_IDS = ["pat-opaca-170", "pat-opaca-300"];
+const LS_KEY_PAPERS_VG7_MERGED = "impo_planner_papers_vg7_merged";
 
 const FLAP_PRESETS: Array<{ id: FlapPresetId; label: string; mm: number }> = [
   { id: "60", label: "6 cm", mm: 60 },
@@ -221,8 +210,20 @@ function loadPapers(): Paper[] {
     if (!raw) return DEFAULT_PAPERS;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return DEFAULT_PAPERS;
-    const valid = parsed.filter(isValidPaper);
-    return valid.length > 0 ? valid : DEFAULT_PAPERS;
+    const valid: Paper[] = parsed.filter(isValidPaper);
+    if (valid.length === 0) return DEFAULT_PAPERS;
+    // Solo le vecchie carte di prova: si passa all'archivio VG7.
+    if (valid.every((p) => OLD_DEFAULT_PAPER_IDS.includes(p.id))) return DEFAULT_PAPERS;
+    // Archivio già personalizzato: si aggiungono una volta sola le carte
+    // VG7 mancanti (stesso nome e grammatura = già presente).
+    if (!localStorage.getItem(LS_KEY_PAPERS_VG7_MERGED)) {
+      const have = new Set(valid.map((p) => p.name.trim().toLowerCase() + "|" + p.grammage));
+      const missing = VG7_PAPERS.filter(
+        (p) => !have.has(p.name.trim().toLowerCase() + "|" + p.grammage)
+      );
+      return [...valid, ...missing];
+    }
+    return valid;
   } catch {
     return DEFAULT_PAPERS;
   }
@@ -230,6 +231,8 @@ function loadPapers(): Paper[] {
 
 function savePapers(papers: Paper[]) {
   localStorage.setItem(LS_KEY_PAPERS, JSON.stringify(papers));
+  // l'unione con VG7 è avvenuta (o l'archivio è già quello VG7)
+  localStorage.setItem(LS_KEY_PAPERS_VG7_MERGED, "1");
 }
 
 function floorDivPositive(n: number, d: number) {
@@ -454,10 +457,8 @@ export default function App() {
   const [printSidesCov, setPrintSidesCov] = useState<PrintSides>(1);
 
   const [papers, setPapers] = useState<Paper[]>(loadPapers);
-  const [interiorPaperId, setInteriorPaperId] = useState<string>(
-    DEFAULT_PAPERS[0].id
-  );
-  const [coverPaperId, setCoverPaperId] = useState<string>(DEFAULT_PAPERS[1].id);
+  const [interiorPaperId, setInteriorPaperId] = useState<string>(DEFAULT_INTERIOR_PAPER_ID);
+  const [coverPaperId, setCoverPaperId] = useState<string>(DEFAULT_COVER_PAPER_ID);
 
   const [quickPaperFor, setQuickPaperFor] = useState<"interni" | "copertina" | null>(null);
   const [view, setView] = useState<View>("calcolo");

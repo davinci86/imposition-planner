@@ -83,16 +83,26 @@ export function PaperPicker({
   disabled?: boolean;
 }) {
   const selected = papers.find((p) => p.id === value);
+  const [q, setQ] = useState("");
   const families = useMemo(() => {
     const map = new Map<string, Paper[]>();
-    for (const p of papers) {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = papers.filter(
+      (p) =>
+        p.id === value ||
+        words.every((w) =>
+          `${p.name} ${p.grammage} ${p.family} ${p.manufacturer ?? ""}`.toLowerCase().includes(w)
+        )
+    );
+    for (const p of shown) {
       const k = p.family || "Altro";
       if (!map.has(k)) map.set(k, []);
       map.get(k)!.push(p);
     }
-    for (const list of map.values()) list.sort((a, b) => a.grammage - b.grammage);
-    return [...map.entries()];
-  }, [papers]);
+    for (const list of map.values())
+      list.sort((a, b) => a.name.localeCompare(b.name) || a.grammage - b.grammage);
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [papers, q, value]);
 
   return (
     <Field
@@ -111,13 +121,36 @@ export function PaperPicker({
         </span>
       }
     >
+      {papers.length > 15 && (
+        <TextInput
+          className="mb-1.5 py-1 text-xs"
+          placeholder={`Filtra ${papers.length} carte (es. "serimax 80", "patinata 300")`}
+          value={q}
+          onChange={(e) => {
+            const nq = e.target.value;
+            setQ(nq);
+            // seleziona da solo la prima carta che corrisponde
+            const words = nq.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            if (words.length) {
+              const hit = papers.find((p) =>
+                words.every((w) =>
+                  `${p.name} ${p.grammage} ${p.family} ${p.manufacturer ?? ""}`
+                    .toLowerCase()
+                    .includes(w)
+                )
+              );
+              if (hit) onChange(hit.id);
+            }
+          }}
+        />
+      )}
       <Select value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled}>
         {families.map(([fam, list]) => (
           <optgroup key={fam} label={fam}>
             {list.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} — {p.grammage} g/m²
-                {p.manufacturer ? ` (${p.manufacturer})` : ""}
+                {p.manufacturer && !p.name.includes(p.manufacturer) ? ` (${p.manufacturer})` : ""}
               </option>
             ))}
           </optgroup>
