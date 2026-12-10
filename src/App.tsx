@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { PDFDocument } from "pdf-lib";
+import { analyzePage, buildImposedPdf, needsQuarterTurn, type BackMode, type PageAnalysis } from "./imposePdf";
 import {
   Alert,
   Button,
@@ -249,6 +250,10 @@ function pct(n: number) {
   return `${(n * 100).toFixed(1)}%`;
 }
 
+function num(n: number) {
+  return `${Number(n.toFixed(2))}`.replace(".", ",");
+}
+
 function mm(n: number) {
   return `${Number(n.toFixed(2))} mm`;
 }
@@ -354,10 +359,6 @@ function SheetRankingTable({
   );
 }
 
-// PDF usa i punti tipografici (1 pt = 1/72 pollice); l'app lavora in mm.
-const PT_PER_MM = 72 / 25.4;
-const MM_PER_PT = 25.4 / 72;
-const BLEED_MATCH_TOLERANCE_MM = 1;
 
 function openFromClosed(w: number, h: number) {
   // Regola corretta:
@@ -462,12 +463,14 @@ export default function App() {
   const [qtyCommercial, setQtyCommercial] = useState(100);
   const [printSidesCommercial, setPrintSidesCommercial] = useState<PrintSides>(1);
 
-  const [clientPdfFile, setClientPdfFile] = useState<File | null>(null);
-  const [clientPdfMeta, setClientPdfMeta] = useState<{
-    pageCount: number;
-    pages: { wMm: number; hMm: number }[];
-  } | null>(null);
-  const [bleedOverride, setBleedOverride] = useState<"auto" | "yes" | "no">("auto");
+  // PDF del cliente: file principale (fronte, o fronte+retro) ed eventuale
+  // retro in un file separato.
+  type LoadedPdf = { name: string; doc: PDFDocument; bytes: ArrayBuffer };
+  const [frontPdf, setFrontPdf] = useState<LoadedPdf | null>(null);
+  const [backPdf, setBackPdf] = useState<LoadedPdf | null>(null);
+  const [backMode, setBackMode] = useState<BackMode>("volta");
+  const [cropMarks, setCropMarks] = useState(true);
+  const [confirmFrontOnly, setConfirmFrontOnly] = useState(false);
   const [imposeBusy, setImposeBusy] = useState(false);
   const [imposeError, setImposeError] = useState<string | null>(null);
 
@@ -703,60 +706,63 @@ export default function App() {
     );
   }
 
-  async function handleClientPdfUpload(file: File | null) {
+  async function loadClientPdf(file: File | null, which: "front" | "back") {
     setImposeError(null);
-    setClientPdfFile(file);
-    setClientPdfMeta(null);
+    setConfirmFrontOnly(false);
+    const set = which === "front" ? setFrontPdf : setBackPdf;
+    set(null);
     if (!file) return;
-
     try {
       const bytes = await file.arrayBuffer();
-      const srcDoc = await PDFDocument.load(bytes);
-      const pages = srcDoc.getPages();
-      const pageMeta = pages.slice(0, 2).map((p) => {
-        const { width, height } = p.getSize();
-        return { wMm: width * MM_PER_PT, hMm: height * MM_PER_PT };
-      });
-      setClientPdfMeta({ pageCount: pages.length, pages: pageMeta });
-    } catch (e: any) {
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      if (doc.getPageCount() < 1) throw new Error("vuoto");
+      set({ name: file.name, doc, bytes });
+    } catch {
       setImposeError(
-        "Impossibile leggere il PDF caricato (file danneggiato o non valido)."
+        `Non riesco a leggere il PDF "${file.name}" (file danneggiato, protetto o non è un PDF).`
       );
     }
   }
 
-  // Determina se una pagina del cliente include già l'abbondanza,
-  // confrontandone le dimensioni con quelle attese dal montaggio
-  // (con bleed = unitW/unitH, senza bleed = contentW/contentH).
-  function pageIncludesBleed(
-    srcWmm: number,
-    srcHmm: number,
-    unitW: number,
-    unitH: number,
-    contentW: number,
-    contentH: number
-  ): boolean {
-    if (bleedOverride === "yes") return true;
-    if (bleedOverride === "no") return false;
+  // Controlli sul PDF del cliente: quale pagina è il fronte e quale il
+  // retro, abbondanze, formato, orientamento, coerenza con fronte/retro.
+  const pdfCheck = useMemo(() => {
+    if (!frontPdf) return null;
+    const frontPages = frontPdf.doc.getPages();
+    const frontPage = frontPages[0];
+    let backPage = null as null | (typeof frontPages)[number];
+    let backOrigin: "file-separato" | "pagina-2" | null = null;
+    if (backPdf) {
+      backPage = backPdf.doc.getPages()[0];
+      backOrigin = "file-separato";
+    } else if (frontPages.length >= 2) {
+      backPage = frontPages[1];
+      backOrigin = "pagina-2";
+    }
+    const an = (p: typeof frontPage) => analyzePage(p, dimsClosed.w, dimsClosed.h, bleed);
+    const front = { page: frontPage, analysis: an(frontPage) };
+    const back = backPage ? { page: backPage, analysis: an(backPage) } : null;
 
-    const t = BLEED_MATCH_TOLERANCE_MM;
-    const matchesUnit =
-      Math.abs(srcWmm - unitW) < t && Math.abs(srcHmm - unitH) < t;
-    const matchesTrim =
-      Math.abs(srcWmm - contentW) < t && Math.abs(srcHmm - contentH) < t;
+    const wantsBack = printSidesCommercial === 2;
+    let sidesStatus: "ok-fr" | "ok-solo" | "manca-retro" | "retro-in-piu";
+    if (wantsBack) sidesStatus = back ? "ok-fr" : "manca-retro";
+    else sidesStatus = back ? "retro-in-piu" : "ok-solo";
 
-    if (matchesUnit) return true;
-    if (matchesTrim) return false;
-    // Non corrisponde a nessuna delle due misure attese: scelta prudente,
-    // meglio non "inventare" abbondanza che il file non ha davvero.
-    return false;
-  }
+    return {
+      front,
+      back,
+      backOrigin,
+      frontPageCount: frontPages.length,
+      sidesStatus,
+      ignoredSecondPage: !!backPdf && frontPages.length >= 2,
+    };
+  }, [frontPdf, backPdf, dimsClosed, bleed, printSidesCommercial]);
 
   async function generateImposedPdf() {
     setImposeError(null);
 
     const ev = evalCommercial[0];
-    if (!clientPdfFile) {
+    if (!pdfCheck) {
       setImposeError("Carica prima il PDF del cliente.");
       return;
     }
@@ -766,53 +772,31 @@ export default function App() {
       );
       return;
     }
+    if (pdfCheck.sidesStatus === "manca-retro") {
+      setImposeError(
+        "Hai scelto fronte e retro ma il file contiene solo il fronte: carica anche il retro (oppure scegli «Solo fronte»)."
+      );
+      return;
+    }
+    if (pdfCheck.sidesStatus === "retro-in-piu" && !confirmFrontOnly) {
+      setImposeError(
+        "Il file ha anche il retro ma hai scelto «Solo fronte»: conferma qui sopra che vuoi montare solo il fronte, oppure passa a fronte e retro."
+      );
+      return;
+    }
 
     setImposeBusy(true);
     try {
-      const srcBytes = await clientPdfFile.arrayBuffer();
-      const srcDoc = await PDFDocument.load(srcBytes);
-      const srcPages = srcDoc.getPages();
-      const nSides = Math.min(srcPages.length, 2); // fronte, ed eventuale retro
-
-      const outDoc = await PDFDocument.create();
-      const sheetWpt = ev.sheet.w * PT_PER_MM;
-      const sheetHpt = ev.sheet.h * PT_PER_MM;
-
-      for (let side = 0; side < nSides; side++) {
-        const [embedded] = await outDoc.embedPdf(srcBytes, [side]);
-        const outPage = outDoc.addPage([sheetWpt, sheetHpt]);
-
-        const srcSize = srcPages[side].getSize();
-        const srcWmm = srcSize.width * MM_PER_PT;
-        const srcHmm = srcSize.height * MM_PER_PT;
-
-        for (const pl of ev.bestFit.placements) {
-          const includesBleed = pageIncludesBleed(
-            srcWmm,
-            srcHmm,
-            pl.unitW,
-            pl.unitH,
-            pl.contentW,
-            pl.contentH
-          );
-
-          const drawWmm = includesBleed ? pl.unitW : pl.contentW;
-          const drawHmm = includesBleed ? pl.unitH : pl.contentH;
-          const offsetXmm = includesBleed ? pl.x : pl.x + bleed;
-          const offsetYmm = includesBleed ? pl.y : pl.y + bleed;
-
-          const wPt = drawWmm * PT_PER_MM;
-          const hPt = drawHmm * PT_PER_MM;
-          const xPt = offsetXmm * PT_PER_MM;
-          // Il nostro "y" è misurato dall'alto del foglio; il PDF ha
-          // l'origine in basso a sinistra, quindi va ribaltato.
-          const yPt = sheetHpt - offsetYmm * PT_PER_MM - hPt;
-
-          outPage.drawPage(embedded, { x: xPt, y: yPt, width: wPt, height: hPt });
-        }
-      }
-
-      const outBytes = await outDoc.save();
+      const outBytes = await buildImposedPdf({
+        sheetW: ev.sheet.w,
+        sheetH: ev.sheet.h,
+        placements: ev.bestFit.placements,
+        bleed,
+        front: pdfCheck.front,
+        back: printSidesCommercial === 2 ? pdfCheck.back : null,
+        backMode,
+        cropMarks,
+      });
       const blob = new Blob([new Uint8Array(outBytes)], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1502,101 +1486,148 @@ export default function App() {
                         </span>
                       </div>
 
-                      <input
-                        type="file"
-                        accept="application/pdf,.pdf"
-                        className="block text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-slate-700"
-                        onChange={(e) =>
-                          handleClientPdfUpload(e.target.files ? e.target.files[0] : null)
-                        }
-                      />
-
-                      {clientPdfMeta && (
-                        <div className="text-xs text-gray-700 space-y-1">
-                          <div>
-                            Pagine rilevate: <b>{clientPdfMeta.pageCount}</b>
-                            {clientPdfMeta.pageCount > 2 &&
-                              " (verranno usate solo le prime 2: fronte e retro)"}
-                          </div>
-                          {clientPdfMeta.pages.map((p, i) => {
-                            const includesBleed = pageIncludesBleed(
-                              p.wMm,
-                              p.hMm,
-                              ev.bestFit.placements[0]?.unitW ?? 0,
-                              ev.bestFit.placements[0]?.unitH ?? 0,
-                              ev.bestFit.placements[0]?.contentW ?? 0,
-                              ev.bestFit.placements[0]?.contentH ?? 0
-                            );
-                            const noMatch =
-                              !includesBleed &&
-                              bleedOverride === "auto" &&
-                              Math.abs(
-                                p.wMm - (ev.bestFit.placements[0]?.contentW ?? 0)
-                              ) > BLEED_MATCH_TOLERANCE_MM &&
-                              Math.abs(
-                                p.wMm - (ev.bestFit.placements[0]?.unitW ?? 0)
-                              ) > BLEED_MATCH_TOLERANCE_MM;
-
-                            return (
-                              <div key={i}>
-                                {i === 0 ? "Fronte" : "Retro"}: {mm(p.wMm)} × {mm(p.hMm)} —{" "}
-                                {noMatch ? (
-                                  <span className="text-amber-700">
-                                    ⚠ dimensioni non corrispondono al formato impostato,
-                                    verifica manualmente
-                                  </span>
-                                ) : includesBleed ? (
-                                  <span className="text-emerald-700">
-                                    ✓ include già l'abbondanza
-                                  </span>
-                                ) : (
-                                  <span className="text-amber-700">
-                                    ⚠ solo al vivo, nessuna abbondanza — rischio filo
-                                    bianco al taglio
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-[11px] text-gray-600">
-                          Abbondanza nel file cliente
-                        </label>
-                        <select
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                          value={bleedOverride}
-                          onChange={(e) =>
-                            setBleedOverride(e.target.value as "auto" | "yes" | "no")
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <PdfDrop
+                          label={
+                            printSidesCommercial === 2
+                              ? "1. File del cliente (fronte, oppure fronte e retro insieme)"
+                              : "1. File del cliente"
                           }
-                        >
-                          <option value="auto">Rileva automaticamente</option>
-                          <option value="yes">Sì, è già inclusa</option>
-                          <option value="no">No, solo al vivo</option>
-                        </select>
+                          loaded={frontPdf ? `${frontPdf.name} · ${frontPdf.doc.getPageCount()} pag.` : null}
+                          onFile={(f) => loadClientPdf(f, "front")}
+                        />
+                        {(printSidesCommercial === 2 || backPdf) && (
+                          <PdfDrop
+                            label="2. Retro (solo se è in un file separato)"
+                            loaded={backPdf ? `${backPdf.name} · ${backPdf.doc.getPageCount()} pag.` : null}
+                            onFile={(f) => loadClientPdf(f, "back")}
+                            onClear={backPdf ? () => setBackPdf(null) : undefined}
+                          />
+                        )}
                       </div>
 
-                      {imposeError && (
-                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-1">
-                          {imposeError}
+                      {pdfCheck && (
+                        <div className="space-y-2">
+                          {pdfCheck.sidesStatus === "ok-fr" && (
+                            <Alert tone="success">
+                              ✓ Bene: hai caricato <b>fronte e retro</b>
+                              {pdfCheck.backOrigin === "pagina-2"
+                                ? " nello stesso file (pagina 1 = fronte, pagina 2 = retro)."
+                                : " in due file separati."}
+                            </Alert>
+                          )}
+                          {pdfCheck.sidesStatus === "ok-solo" && (
+                            <Alert tone="success">
+                              ✓ Bene: il file ha solo il fronte, come hai scelto (<b>solo fronte</b>).
+                            </Alert>
+                          )}
+                          {pdfCheck.sidesStatus === "manca-retro" && (
+                            <Alert tone="error">
+                              <b>Manca il retro.</b> Hai scelto <b>fronte e retro</b>, ma il file
+                              contiene solo il fronte. Carica il retro nel riquadro «2. Retro»
+                              qui sopra, oppure scegli «Solo fronte».
+                            </Alert>
+                          )}
+                          {pdfCheck.sidesStatus === "retro-in-piu" && (
+                            <Alert tone="warning">
+                              <div>
+                                <b>Attenzione:</b> hai scelto <b>solo fronte</b>, ma il file ha
+                                anche il retro. Se vai avanti, <b>il retro non verrà montato</b>.
+                                Sei sicuro?
+                              </div>
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                <Button size="sm" onClick={() => setPrintSidesCommercial(2)}>
+                                  Passa a fronte e retro
+                                </Button>
+                                <label className="inline-flex items-center gap-1.5 text-xs">
+                                  <input
+                                    type="checkbox"
+                                    checked={confirmFrontOnly}
+                                    onChange={(e) => setConfirmFrontOnly(e.target.checked)}
+                                  />
+                                  Sì, monta solo il fronte
+                                </label>
+                              </div>
+                            </Alert>
+                          )}
+                          {pdfCheck.frontPageCount > 2 && !pdfCheck.ignoredSecondPage && (
+                            <Alert tone="warning">
+                              Il file ha <b>{pdfCheck.frontPageCount} pagine</b>: uso solo la 1
+                              (fronte){printSidesCommercial === 2 ? " e la 2 (retro)" : ""}. Le
+                              altre non vengono montate.
+                            </Alert>
+                          )}
+                          {pdfCheck.ignoredSecondPage && printSidesCommercial === 2 && (
+                            <Alert tone="info">
+                              Il primo file ha già una seconda pagina, ma uso il retro del file
+                              separato. La pagina 2 del primo file viene ignorata.
+                            </Alert>
+                          )}
+
+                          <PageCheck
+                            title="Fronte"
+                            an={pdfCheck.front.analysis}
+                            prod={dimsClosed}
+                            bleed={bleed}
+                            slot={ev.bestFit.placements[0]}
+                          />
+                          {pdfCheck.back && (printSidesCommercial === 2 || pdfCheck.sidesStatus === "retro-in-piu") && (
+                            <PageCheck
+                              title="Retro"
+                              an={pdfCheck.back.analysis}
+                              prod={dimsClosed}
+                              bleed={bleed}
+                              slot={ev.bestFit.placements[0]}
+                            />
+                          )}
                         </div>
                       )}
+
+                      <div className="flex flex-wrap items-end gap-4">
+                        {printSidesCommercial === 2 && (
+                          <div className="min-w-[260px]">
+                            <div className="text-[11px] text-gray-600 mb-1">Come si gira il foglio per il retro</div>
+                            <Segmented
+                              size="sm"
+                              value={backMode}
+                              onChange={setBackMode}
+                              options={[
+                                { value: "volta", label: "Volta (destra-sinistra)", title: "Il foglio si gira come la pagina di un libro: stessa pinza" },
+                                { value: "ribalta", label: "Ribalta (testa-piede)", title: "Il foglio si gira dall'alto in basso: cambia la pinza" },
+                              ]}
+                            />
+                          </div>
+                        )}
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={cropMarks}
+                            onChange={(e) => setCropMarks(e.target.checked)}
+                          />
+                          Aggiungi i segni di taglio
+                        </label>
+                      </div>
+
+                      {imposeError && <Alert tone="error">{imposeError}</Alert>}
 
                       <button
                         onClick={generateImposedPdf}
-                        disabled={!clientPdfFile || imposeBusy}
+                        disabled={
+                          !pdfCheck ||
+                          imposeBusy ||
+                          pdfCheck.sidesStatus === "manca-retro" ||
+                          (pdfCheck.sidesStatus === "retro-in-piu" && !confirmFrontOnly)
+                        }
                         className="text-sm px-3.5 py-1.5 rounded-lg bg-indigo-600 font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
                       >
                         {imposeBusy ? "Generazione…" : "Genera PDF di imposizione"}
                       </button>
 
                       <div className="text-[11px] text-gray-500">
-                        Genera un unico foglio impaginato (1 pagina, o 2 se il file ha
-                        fronte/retro) da usare come matrice di stampa — non un file per
-                        ogni copia. Nessuna rotazione automatica: se il file cliente ha
-                        un orientamento diverso dal montaggio, va corretto a monte.
+                        Genera il foglio macchina impaginato (1 pagina, o 2 con il retro) da
+                        usare come matrice di stampa. Il lavoro non viene mai deformato: è
+                        montato in scala 1:1 e, se serve, ruotato di 90°. Il retro è già
+                        posizionato per il tipo di girata scelto.
                       </div>
                     </div>
 
@@ -2036,6 +2067,166 @@ function CoverSpread({
           Totale {fmtMm(total)} × {fmtMm(h)}
         </text>
       </svg>
+    </div>
+  );
+}
+
+// Riquadro per caricare un PDF del cliente.
+function PdfDrop({
+  label,
+  loaded,
+  onFile,
+  onClear,
+}: {
+  label: string;
+  loaded: string | null;
+  onFile: (f: File | null) => void;
+  onClear?: () => void;
+}) {
+  return (
+    <label className="block rounded-lg border border-slate-300 bg-white p-3 cursor-pointer hover:border-indigo-400">
+      <div className="text-xs font-medium text-slate-700 mb-1.5">{label}</div>
+      <input
+        type="file"
+        accept="application/pdf,.pdf"
+        className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-slate-700"
+        onChange={(e) => onFile(e.target.files ? e.target.files[0] : null)}
+      />
+      {loaded && (
+        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-emerald-700">
+          <span>✓ {loaded}</span>
+          {onClear && (
+            <button
+              type="button"
+              className="text-slate-500 underline hover:text-red-600"
+              onClick={(e) => {
+                e.preventDefault();
+                const input = (e.currentTarget.closest("label") as HTMLLabelElement | null)?.querySelector("input");
+                if (input) input.value = "";
+                onClear();
+              }}
+            >
+              togli
+            </button>
+          )}
+        </div>
+      )}
+    </label>
+  );
+}
+
+// Esito dei controlli su una pagina (fronte o retro) del PDF cliente.
+function PageCheck({
+  title,
+  an,
+  prod,
+  bleed,
+  slot,
+}: {
+  title: string;
+  an: PageAnalysis;
+  prod: { w: number; h: number };
+  bleed: number;
+  slot?: { contentW: number; contentH: number };
+}) {
+  const slotLandscape = slot ? slot.contentW > slot.contentH : false;
+  const rotated = slot ? needsQuarterTurn(an, slot.contentW, slot.contentH) : false;
+  const rows: Array<{ tone: "ok" | "warn" | "err" | "info"; text: React.ReactNode }> = [];
+
+  rows.push(
+    an.sizeMatches
+      ? {
+          tone: "ok",
+          text: (
+            <>
+              Formato finito {num(an.trimW)} × {mm(an.trimH)}: corrisponde a quello impostato
+              {an.trimSource === "trimbox" ? " (letto dal file)" : ""}.
+            </>
+          ),
+        }
+      : {
+          tone: "err",
+          text: (
+            <>
+              Formato del file {num(an.trimW)} × {mm(an.trimH)}, ma hai impostato{" "}
+              {num(prod.w)} × {mm(prod.h)}. Controlla il file: monto la parte centrale
+              senza deformarla, ma potrebbe essere tagliata.
+            </>
+          ),
+        }
+  );
+
+  if (bleed > 0) {
+    if (an.bleedStatus === "ok")
+      rows.push({
+        tone: "ok",
+        text: (
+          <>
+            Abbondanza presente: {mm(an.bleedAvailable)} per lato (ne servono {mm(bleed)}).
+            {an.bleedAvailable > bleed + 0.05 ? " Uso solo quella che serve." : ""}
+          </>
+        ),
+      });
+    else if (an.bleedStatus === "parziale")
+      rows.push({
+        tone: "warn",
+        text: (
+          <>
+            Abbondanza insufficiente: il file ha solo {mm(an.bleedAvailable)}, ne servono{" "}
+            {mm(bleed)}. Rischio di filo bianco al taglio: chiedi un file corretto al cliente.
+          </>
+        ),
+      });
+    else
+      rows.push({
+        tone: "err",
+        text: (
+          <>
+            Il file è senza abbondanza (solo al vivo). Ne servono {mm(bleed)} per lato: se
+            ci sono fondi o immagini al bordo resterà un filo bianco. Chiedi il file con
+            abbondanze al cliente.
+          </>
+        ),
+      });
+  }
+
+  if (slot)
+    rows.push({
+      tone: "info",
+      text: rotated ? (
+        <>
+          Il lavoro è {an.orientation}, ma il montaggio migliore ha le pose{" "}
+          {slotLandscape ? "orizzontali" : "verticali"}: lo <b>ruoto di 90°</b> (senza
+          deformarlo).
+        </>
+      ) : (
+        <>Il lavoro è {an.orientation}: lo monto così com'è, senza ruotarlo.</>
+      ),
+    });
+
+  const icon = { ok: "✓", warn: "⚠", err: "✕", info: "↻" };
+  const color = {
+    ok: "text-emerald-700",
+    warn: "text-amber-700",
+    err: "text-red-700",
+    info: "text-slate-600",
+  };
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
+      <div className="font-semibold text-slate-800 mb-1">
+        {title}{" "}
+        <span className="font-normal text-slate-500">
+          · pagina {num(an.pageW)} × {mm(an.pageH)}
+        </span>
+      </div>
+      <ul className="space-y-0.5">
+        {rows.map((r, i) => (
+          <li key={i} className={`flex gap-1.5 ${color[r.tone]}`}>
+            <span className="w-3 shrink-0">{icon[r.tone]}</span>
+            <span>{r.text}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
