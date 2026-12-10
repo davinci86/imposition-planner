@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Button, Chip, TextInput } from "./ui";
+import { Button, Select, TextInput } from "./ui";
 
 // Formati chiusi, espressi in verticale (base × altezza, mm).
 type Format = { key: string; w: number; h: number };
@@ -117,58 +117,79 @@ export function FormatPicker({
     setNaming(false);
   };
 
-  const row = (label: string, list: Format[], removable = false) => (
-    <div className="flex items-start gap-2">
-      <span className="w-[72px] shrink-0 pt-1 text-[11px] text-slate-500">{label}</span>
-      <div className="flex flex-wrap gap-1.5">
-        {list.map((f) => (
-          <span key={f.key + f.w + f.h} className="inline-flex items-center">
-            <Chip
-              active={matched === f}
-              title={`${f.w} × ${f.h} mm`}
-              onClick={() => pick(f)}
-            >
-              {f.key}
-            </Chip>
-            {removable && (
-              <button
-                type="button"
-                title="Togli dai nostri formati"
-                onClick={() => setCustom((prev) => prev.filter((x) => x !== f))}
-                className="ml-0.5 text-slate-400 hover:text-red-600 text-xs px-0.5"
-              >
-                ×
-              </button>
-            )}
-          </span>
-        ))}
-        {removable && !naming && (
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={() => setNaming(true)}
-            title={canSave ? "Salva base × altezza attuali" : "Formato già presente"}
-            className="px-2.5 py-1 rounded-full text-xs font-medium border border-dashed border-slate-300 text-slate-600 hover:border-indigo-400 hover:text-indigo-700 disabled:opacity-40"
-          >
-            + Salva formato attuale
-          </button>
-        )}
-        {removable && list.length === 0 && !naming && (
-          <span className="text-[11px] text-slate-400 pt-1">nessuno salvato</span>
-        )}
-      </div>
-    </div>
-  );
+  const groups: Array<{ id: string; label: string; list: Format[] }> = [
+    { id: "iso", label: "ISO", list: ISO_FORMATS },
+    {
+      id: "leo",
+      label: editorial ? "Leonardo – editoria" : "Leonardo – commerciale",
+      list: leonardo,
+    },
+    ...(editorial ? [{ id: "libri", label: "Altri formati libro", list: BOOK_FORMATS }] : []),
+    { id: "nostri", label: "Nostri formati", list: custom },
+  ];
+  const matchedGroup = groups.find((g) => matched && g.list.includes(matched));
+  const value = matched && matchedGroup
+    ? `${matchedGroup.id}:${matchedGroup.list.indexOf(matched)}`
+    : "libero";
+  const isCustom = matchedGroup?.id === "nostri";
+  const mmLabel = (f: Format) =>
+    f.key.includes(cm(f.w)) && f.key.includes(cm(f.h)) ? "" : ` — ${cm(f.w)}×${cm(f.h)} cm`;
 
   return (
     <div className="space-y-2">
-      {row("ISO", ISO_FORMATS)}
-      {row("Leonardo", leonardo)}
-      {editorial && row("Altri libri", BOOK_FORMATS)}
-      {row("Nostri", custom, true)}
+      <div className="flex gap-2">
+        <Select
+          value={value}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === "libero") return;
+            const [gid, idx] = v.split(":");
+            const f = groups.find((g) => g.id === gid)?.list[Number(idx)];
+            if (f) pick(f);
+          }}
+        >
+          <option value="libero">Formato libero (scrivi base e altezza)</option>
+          {groups
+            .filter((g) => g.list.length > 0)
+            .map((g) => (
+              <optgroup key={g.id} label={g.label}>
+                {g.list.map((f, i) => (
+                  <option key={i} value={`${g.id}:${i}`}>
+                    {f.key}
+                    {mmLabel(f)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+        </Select>
+        {isCustom ? (
+          <Button
+            size="sm"
+            title="Togli dai nostri formati"
+            onClick={() => setCustom((prev) => prev.filter((x) => x !== matched))}
+          >
+            Togli
+          </Button>
+        ) : (
+          !naming && (
+            <Button
+              size="sm"
+              disabled={!canSave || !!matched}
+              title={
+                matched
+                  ? "Formato già in elenco"
+                  : "Salva base × altezza attuali tra i nostri formati"
+              }
+              onClick={() => setNaming(true)}
+            >
+              Salva
+            </Button>
+          )
+        )}
+      </div>
       {naming && (
         <div
-          className="flex gap-2 pl-[80px]"
+          className="flex gap-2"
           onKeyDown={(e) => {
             if (e.key === "Enter") save();
             if (e.key === "Escape") setNaming(false);
@@ -188,13 +209,6 @@ export function FormatPicker({
           </Button>
         </div>
       )}
-      <div className="pl-[80px] text-[11px] text-slate-500">
-        {matched ? (
-          <>Formato: <b className="text-slate-700">{matched.key}</b></>
-        ) : (
-          <>Formato <b className="text-slate-700">libero</b>: scrivi base e altezza qui sotto</>
-        )}
-      </div>
     </div>
   );
 }
