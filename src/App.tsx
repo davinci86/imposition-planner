@@ -2,7 +2,18 @@ import React, { useEffect, useMemo, useState } from "react";
 import { PDFDocument } from "pdf-lib";
 
 /**
- * Imposition Planner — V5.9
+ * Imposition Planner — V6.0
+ *
+ * Novità V6.0:
+ * - Fogli necessari = ceil(pezzi / pose). Il fronte/retro non riduce la
+ *   carta: cambia solo le passate macchina (fogli × lati di stampa).
+ *   Le facciate includono sempre le pagine bianche (retro compresi).
+ * - Editoriale: spillato = bifogli aperti (4 facciate ciascuno),
+ *   brossura/spirale = fogli chiusi singoli (2 facciate ciascuno).
+ * - Foglio macchina migliore scelto con criterio selezionabile
+ *   (default: minor carta totale consumata in m²) + tabella di confronto.
+ * - Libreria carte: dati validati al caricamento, almeno una carta sempre
+ *   presente, chiave di salvataggio non più legata alla versione.
  *
  * Funzioni principali:
  * - Prodotto commerciale o editoriale.
@@ -42,6 +53,13 @@ type Orientation = "auto" | "portrait" | "landscape";
 type Binding = "spillato" | "brossura" | "spirale";
 type PrintSides = 1 | 2;
 type FlapPresetId = "60" | "80" | "custom";
+type SortCriterion = "carta" | "resa" | "pose";
+
+const SORT_CRITERIA: Array<{ id: SortCriterion; label: string }> = [
+  { id: "carta", label: "Minor carta totale consumata (m²)" },
+  { id: "resa", label: "Miglior resa del foglio (%)" },
+  { id: "pose", label: "Più pose per foglio (criterio V5.9)" },
+];
 
 type GridFit = {
   usableW: number;
@@ -92,7 +110,11 @@ const DEFAULT_SHEETS: Sheet[] = [
 ];
 
 const LS_KEY = "impo_planner_v59_sheets";
-const LS_KEY_PAPERS = "impo_planner_v59_papers";
+// Chiave non legata alla versione, così la libreria sopravvive agli
+// aggiornamenti dell'app. La vecchia chiave viene letta una sola volta
+// come migrazione.
+const LS_KEY_PAPERS = "impo_planner_papers";
+const LS_KEY_PAPERS_LEGACY = "impo_planner_v59_papers";
 
 const EDGE_MARGIN = 0.5;
 
@@ -153,13 +175,27 @@ function saveSheets(sheets: Sheet[]) {
   localStorage.setItem(LS_KEY, JSON.stringify(sheets));
 }
 
+function isValidPaper(p: any): p is Paper {
+  return (
+    !!p &&
+    typeof p.id === "string" &&
+    typeof p.name === "string" &&
+    Number.isFinite(p.grammage) &&
+    p.grammage > 0 &&
+    Number.isFinite(p.caliperUm) &&
+    p.caliperUm > 0
+  );
+}
+
 function loadPapers(): Paper[] {
   try {
-    const raw = localStorage.getItem(LS_KEY_PAPERS);
+    const raw =
+      localStorage.getItem(LS_KEY_PAPERS) ?? localStorage.getItem(LS_KEY_PAPERS_LEGACY);
     if (!raw) return DEFAULT_PAPERS;
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_PAPERS;
-    return parsed;
+    if (!Array.isArray(parsed)) return DEFAULT_PAPERS;
+    const valid = parsed.filter(isValidPaper);
+    return valid.length > 0 ? valid : DEFAULT_PAPERS;
   } catch {
     return DEFAULT_PAPERS;
   }
@@ -182,7 +218,104 @@ function mm(n: number) {
 }
 
 function m2(n: number) {
-  return `${Number(n.toFixed(2))} m²`;
+  return isFinite(n) ? `${Number(n.toFixed(2))} m²` : "—";
+}
+
+// Carta totale consumata in m² (fogli necessari × area del foglio macchina).
+function paperM2(ev: { sheet: Sheet; sheetsNeeded: number }) {
+  if (!isFinite(ev.sheetsNeeded)) return Infinity;
+  return (ev.sheetsNeeded * ev.sheet.w * ev.sheet.h) / 1_000_000;
+}
+
+// Ordina i fogli secondo il criterio scelto. I fogli dove il prodotto non
+// entra (0 pose) finiscono sempre in fondo.
+function rankSheets<T extends EvalResult & { sheetsNeeded: number }>(
+  list: T[],
+  criterion: SortCriterion
+): T[] {
+  const byCarta = (a: T, b: T) => paperM2(a) - paperM2(b);
+  const byResa = (a: T, b: T) => b.bestFit.coverage - a.bestFit.coverage;
+  const byPose = (a: T, b: T) => b.nUp - a.nUp;
+
+  const chain: Array<(a: T, b: T) => number> =
+    criterion === "carta"
+      ? [byCarta, byResa, byPose]
+      : criterion === "resa"
+        ? [byResa, byCarta, byPose]
+        : [byPose, byResa, byCarta];
+
+  const valid = list.filter((ev) => ev.nUp > 0);
+  const invalid = list.filter((ev) => ev.nUp <= 0);
+
+  valid.sort((a, b) => {
+    for (const cmp of chain) {
+      const d = cmp(a, b);
+      if (d !== 0 && !Number.isNaN(d)) return d;
+    }
+    return 0;
+  });
+
+  return [...valid, ...invalid];
+}
+
+function SheetRankingTable({
+  list,
+  criterion,
+}: {
+  list: Array<EvalResult & { sheetsNeeded: number }>;
+  criterion: SortCriterion;
+}) {
+  const th = (label: string, active: boolean) => (
+    <th className={`px-2 py-1 text-right font-medium ${active ? "text-slate-900 underline" : ""}`}>
+      {label}
+    </th>
+  );
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs border rounded">
+        <thead className="bg-slate-100 text-gray-700">
+          <tr>
+            <th className="px-2 py-1 text-left font-medium">#</th>
+            <th className="px-2 py-1 text-left font-medium">Foglio macchina</th>
+            {th("Pose", criterion === "pose")}
+            <th className="px-2 py-1 text-right font-medium">Fogli necessari</th>
+            {th("Resa", criterion === "resa")}
+            {th("Carta totale", criterion === "carta")}
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((ev, idx) => (
+            <tr
+              key={ev.sheet.id}
+              className={`border-t ${idx === 0 && ev.nUp > 0 ? "bg-emerald-50 font-semibold" : ""} ${
+                ev.nUp <= 0 ? "text-gray-400" : ""
+              }`}
+            >
+              <td className="px-2 py-1">{ev.nUp > 0 ? idx + 1 : "—"}</td>
+              <td className="px-2 py-1">
+                {ev.sheet.name}
+                <span className="text-gray-500 font-normal">
+                  {" "}
+                  {ev.sheet.w}×{ev.sheet.h}
+                </span>
+              </td>
+              <td className="px-2 py-1 text-right">{ev.nUp > 0 ? ev.nUp : "non entra"}</td>
+              <td className="px-2 py-1 text-right">
+                {isFinite(ev.sheetsNeeded) ? ev.sheetsNeeded : "—"}
+              </td>
+              <td className="px-2 py-1 text-right">{ev.nUp > 0 ? pct(ev.bestFit.coverage) : "—"}</td>
+              <td className="px-2 py-1 text-right">{m2(paperM2(ev))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-[11px] text-gray-500 mt-1">
+        Resa = area netta dei pezzi (senza abbondanze) / area del foglio. Carta totale = fogli
+        necessari × area del foglio, senza scarto di avviamento.
+      </p>
+    </div>
+  );
 }
 
 // PDF usa i punti tipografici (1 pt = 1/72 pollice); l'app lavora in mm.
@@ -325,6 +458,7 @@ export default function App() {
 
   const [forceSheet, setForceSheet] = useState(false);
   const [forcedSheetId, setForcedSheetId] = useState(DEFAULT_SHEETS[0].id);
+  const [sortCriterion, setSortCriterion] = useState<SortCriterion>("carta");
 
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState("");
@@ -432,8 +566,11 @@ export default function App() {
     const COVER_FAC = 4;
     const totalFaces = Math.max(0, facciate);
     const interiorFac = Math.max(0, totalFaces - COVER_FAC);
-    const interiorSpreads = interiorFac / 2;
+    // Fogli fisici (carte) degli interni: ogni foglio = 2 facciate.
     const interiorLeaves = interiorFac / 2;
+    // Pezzi da montare per copia: spillato = bifogli aperti (4 facciate),
+    // brossura/spirale = fogli chiusi singoli (2 facciate).
+    let interiorPiecesPerCopy = interiorLeaves;
 
     const spine = interiorLeaves * caliperIntMm;
     const flapMm = getFlapMm();
@@ -444,6 +581,7 @@ export default function App() {
 
     if (binding === "spillato") {
       interiorDims = dimsOpen;
+      interiorPiecesPerCopy = interiorFac / 4;
       coverDims = {
         w: dimsOpen.w + 2 * flapMm,
         h: dimsOpen.h,
@@ -467,7 +605,7 @@ export default function App() {
       coverPiecesPerCopy = 2;
     }
 
-    const interiorPieces = Math.ceil(copies * interiorSpreads);
+    const interiorPieces = Math.ceil(copies * interiorPiecesPerCopy);
     const coverPieces = copies * coverPiecesPerCopy;
 
     return {
@@ -528,7 +666,7 @@ export default function App() {
   }
 
   const evalCommercial = useMemo(() => {
-    return evalForPieceDims(dimsClosed.w, dimsClosed.h, consideredSheets).map((ev) => {
+    const list = evalForPieceDims(dimsClosed.w, dimsClosed.h, consideredSheets).map((ev) => {
       const sheetsNeeded = ev.nUp > 0 ? Math.ceil(qtyCommercial / ev.nUp) : Infinity;
       return {
         ...ev,
@@ -540,7 +678,9 @@ export default function App() {
         passesNeeded: sheetsNeeded * printSidesCommercial,
       };
     });
+    return rankSheets(list, sortCriterion);
   }, [
+    sortCriterion,
     dimsClosed,
     consideredSheets,
     qtyCommercial,
@@ -576,15 +716,16 @@ export default function App() {
   }
 
   function addPaper() {
-    const grammage = Number(newPaperGrammage);
-    const caliperUm = Number(newPaperCaliper);
+    const grammage = Number(newPaperGrammage.replace(",", "."));
+    const caliperUm = Number(newPaperCaliper.replace(",", "."));
 
     if (
       !newPaperName.trim() ||
       !grammage ||
       grammage <= 0 ||
       !caliperUm ||
-      caliperUm <= 0
+      caliperUm <= 0 ||
+      caliperUm > 2000 // lo spessore va in µm (es. 0,12 mm = 120 µm)
     )
       return;
 
@@ -613,7 +754,8 @@ export default function App() {
   }
 
   function deletePaper(id: string) {
-    setPapers((prev) => prev.filter((p) => p.id !== id));
+    // almeno una carta deve restare, altrimenti il dorso non è calcolabile
+    setPapers((prev) => (prev.length <= 1 ? prev : prev.filter((p) => p.id !== id)));
     setConfirmDeletePaperId(null);
   }
 
@@ -727,7 +869,7 @@ export default function App() {
       }
 
       const outBytes = await outDoc.save();
-      const blob = new Blob([outBytes], { type: "application/pdf" });
+      const blob = new Blob([new Uint8Array(outBytes)], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -900,7 +1042,7 @@ export default function App() {
   return (
     <div className="p-4 md:p-6 lg:p-8 font-sans">
       <h1 className="text-2xl md:text-3xl font-semibold tracking-tight">
-        Imposition Planner — V5.9
+        Imposition Planner — V6.0
       </h1>
       <p className="text-sm text-gray-600 mt-1">
         Editoriale/commerciale · dorso · alette · foglio macchina usato · doppio montaggio.
@@ -1510,6 +1652,22 @@ export default function App() {
             </select>
           </div>
 
+          <div>
+            <label className="block text-xs text-gray-600">Criterio foglio migliore</label>
+            <select
+              disabled={forceSheet}
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={sortCriterion}
+              onChange={(e) => setSortCriterion(e.target.value as SortCriterion)}
+            >
+              {SORT_CRITERIA.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="pt-2 border-t">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Fogli macchina (DB)</h3>
@@ -1746,7 +1904,9 @@ export default function App() {
                       </div>
                     </div>
 
-                    {list.slice(0, 6).map((ev, idx) => (
+                    <SheetRankingTable list={list} criterion={sortCriterion} />
+
+                    {list.filter((ev) => ev.nUp > 0).slice(0, 6).map((ev, idx) => (
                       <div
                         key={ev.sheet.id}
                         className={`p-3 rounded border ${idx === 0 ? "bg-slate-50" : ""}`}
@@ -1762,7 +1922,8 @@ export default function App() {
                           <b>{isFinite(ev.sheetsNeeded) ? ev.sheetsNeeded : "—"}</b> · Passate
                           macchina:{" "}
                           <b>{isFinite(ev.passesNeeded) ? ev.passesNeeded : "—"}</b> (
-                          {printSidesCommercial === 2 ? "fronte/retro" : "solo fronte"})
+                          {printSidesCommercial === 2 ? "fronte/retro" : "solo fronte"}) · Resa:{" "}
+                          <b>{pct(ev.bestFit.coverage)}</b> · Carta totale: <b>{m2(paperM2(ev))}</b>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1836,17 +1997,16 @@ export default function App() {
                       {(() => {
                         const { interiorDims, interiorPieces } = editorialDimsAndQty();
 
-                        const list = evalForPieceDims(
-                          interiorDims.w,
-                          interiorDims.h,
-                          consideredSheets
-                        ).map((ev) => ({
-                          ...ev,
-                          sheetsNeeded:
-                            ev.nUp > 0
-                              ? Math.ceil(interiorPieces / (ev.nUp * printSidesInt))
-                              : Infinity,
-                        }));
+                        const list = rankSheets(
+                          evalForPieceDims(interiorDims.w, interiorDims.h, consideredSheets).map(
+                            (ev) => ({
+                              ...ev,
+                              sheetsNeeded:
+                                ev.nUp > 0 ? Math.ceil(interiorPieces / ev.nUp) : Infinity,
+                            })
+                          ),
+                          sortCriterion
+                        );
 
                         if (!list.length || list[0].nUp <= 0) {
                           return <PhysicalError dims={interiorDims} />;
@@ -1874,10 +2034,13 @@ export default function App() {
                                 isUsed={best.bestFit === best.fitPortrait}
                                 sheetsForThisFit={
                                   best.fitPortrait.nUp > 0
-                                    ? Math.ceil(
-                                        interiorPieces / (best.fitPortrait.nUp * printSidesInt)
-                                      )
+                                    ? Math.ceil(interiorPieces / best.fitPortrait.nUp)
                                     : Infinity
+                                }
+                                passesForThisFit={
+                                  (best.fitPortrait.nUp > 0
+                                    ? Math.ceil(interiorPieces / best.fitPortrait.nUp)
+                                    : Infinity) * printSidesInt
                                 }
                               />
                               <SheetSVG
@@ -1887,10 +2050,13 @@ export default function App() {
                                 isUsed={best.bestFit === best.fitLandscape}
                                 sheetsForThisFit={
                                   best.fitLandscape.nUp > 0
-                                    ? Math.ceil(
-                                        interiorPieces / (best.fitLandscape.nUp * printSidesInt)
-                                      )
+                                    ? Math.ceil(interiorPieces / best.fitLandscape.nUp)
                                     : Infinity
+                                }
+                                passesForThisFit={
+                                  (best.fitLandscape.nUp > 0
+                                    ? Math.ceil(interiorPieces / best.fitLandscape.nUp)
+                                    : Infinity) * printSidesInt
                                 }
                               />
                             </div>
@@ -1898,8 +2064,14 @@ export default function App() {
                             <div className="text-sm">
                               Fogli necessari (best):{" "}
                               <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded : "—"}</b> ·
-                              Formula: ceil({interiorPieces} / ({best.nUp} × {printSidesInt}))
+                              Formula: ceil({interiorPieces} / {best.nUp}) · Passate macchina:{" "}
+                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded * printSidesInt : "—"}</b>{" "}
+                              ({best.sheetsNeeded} × {printSidesInt} lati) · Resa:{" "}
+                              <b>{pct(best.bestFit.coverage)}</b> · Carta totale:{" "}
+                              <b>{m2(paperM2(best))}</b>
                             </div>
+
+                            <SheetRankingTable list={list} criterion={sortCriterion} />
                           </div>
                         );
                       })()}
@@ -1921,17 +2093,16 @@ export default function App() {
                       {(() => {
                         const { coverDims, coverPieces, spine, flapMm } = editorialDimsAndQty();
 
-                        const list = evalForPieceDims(
-                          coverDims.w,
-                          coverDims.h,
-                          consideredSheets
-                        ).map((ev) => ({
-                          ...ev,
-                          sheetsNeeded:
-                            ev.nUp > 0
-                              ? Math.ceil(coverPieces / (ev.nUp * printSidesCov))
-                              : Infinity,
-                        }));
+                        const list = rankSheets(
+                          evalForPieceDims(coverDims.w, coverDims.h, consideredSheets).map(
+                            (ev) => ({
+                              ...ev,
+                              sheetsNeeded:
+                                ev.nUp > 0 ? Math.ceil(coverPieces / ev.nUp) : Infinity,
+                            })
+                          ),
+                          sortCriterion
+                        );
 
                         if (!list.length || list[0].nUp <= 0) {
                           return <PhysicalError dims={coverDims} />;
@@ -1972,10 +2143,13 @@ export default function App() {
                                 isUsed={best.bestFit === best.fitPortrait}
                                 sheetsForThisFit={
                                   best.fitPortrait.nUp > 0
-                                    ? Math.ceil(
-                                        coverPieces / (best.fitPortrait.nUp * printSidesCov)
-                                      )
+                                    ? Math.ceil(coverPieces / best.fitPortrait.nUp)
                                     : Infinity
+                                }
+                                passesForThisFit={
+                                  (best.fitPortrait.nUp > 0
+                                    ? Math.ceil(coverPieces / best.fitPortrait.nUp)
+                                    : Infinity) * printSidesCov
                                 }
                               />
                               <SheetSVG
@@ -1985,10 +2159,13 @@ export default function App() {
                                 isUsed={best.bestFit === best.fitLandscape}
                                 sheetsForThisFit={
                                   best.fitLandscape.nUp > 0
-                                    ? Math.ceil(
-                                        coverPieces / (best.fitLandscape.nUp * printSidesCov)
-                                      )
+                                    ? Math.ceil(coverPieces / best.fitLandscape.nUp)
                                     : Infinity
+                                }
+                                passesForThisFit={
+                                  (best.fitLandscape.nUp > 0
+                                    ? Math.ceil(coverPieces / best.fitLandscape.nUp)
+                                    : Infinity) * printSidesCov
                                 }
                               />
                             </div>
@@ -1996,8 +2173,14 @@ export default function App() {
                             <div className="text-sm">
                               Fogli necessari (best):{" "}
                               <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded : "—"}</b> ·
-                              Formula: ceil({coverPieces} / ({best.nUp} × {printSidesCov}))
+                              Formula: ceil({coverPieces} / {best.nUp}) · Passate macchina:{" "}
+                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded * printSidesCov : "—"}</b>{" "}
+                              ({best.sheetsNeeded} × {printSidesCov} lati) · Resa:{" "}
+                              <b>{pct(best.bestFit.coverage)}</b> · Carta totale:{" "}
+                              <b>{m2(paperM2(best))}</b>
                             </div>
+
+                            <SheetRankingTable list={list} criterion={sortCriterion} />
                           </div>
                         );
                       })()}
