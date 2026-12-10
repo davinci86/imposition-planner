@@ -80,6 +80,12 @@ type GridFit = {
   unitH: number;
   mX: number;
   mY: number;
+  // Ingombro del blocco di pose e posizione del suo angolo in alto a
+  // sinistra sul foglio (mm): il blocco è centrato.
+  blockW: number;
+  blockH: number;
+  offsetX: number;
+  offsetY: number;
 };
 
 type EvalResult = {
@@ -365,12 +371,24 @@ function computeGridFit({
   const rows = floorDivPositive(usableH + gapY, unitH + gapY);
   const nUp = cols * rows;
 
+  // Ingombro reale del blocco di pose (pezzi + abbondanze + distanze tra
+  // pose, senza distanza dopo l'ultima fila/colonna).
+  const blockW = cols > 0 ? cols * unitW + (cols - 1) * gapX : 0;
+  const blockH = rows > 0 ? rows * unitH + (rows - 1) * gapY : 0;
+
+  // Come nei software di imposition, il montaggio è centrato sul foglio
+  // macchina (non parte dall'angolo): lo spazio avanzato nell'area utile
+  // viene diviso in parti uguali sui due lati. Poiché i margini sono
+  // simmetrici, centrare nell'area utile equivale a centrare sul foglio.
+  const offsetX = mX + Math.max(0, usableW - blockW) / 2;
+  const offsetY = mY + Math.max(0, usableH - blockH) / 2;
+
   const placements: GridFit["placements"] = [];
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const x = mX + c * (unitW + gapX);
-      const y = mY + r * (unitH + gapY);
+      const x = offsetX + c * (unitW + gapX);
+      const y = offsetY + r * (unitH + gapY);
       placements.push({
         x,
         y,
@@ -396,6 +414,10 @@ function computeGridFit({
     unitH,
     mX,
     mY,
+    blockW,
+    blockH,
+    offsetX,
+    offsetY,
   };
 }
 
@@ -924,6 +946,14 @@ export default function App() {
             </span>
           )}
         </div>
+
+        {fit.nUp > 0 && (
+          <div className="text-xs text-gray-700">
+            Montaggio centrato · ingombro pose {Number(fit.blockW.toFixed(2))}×{mm(fit.blockH)} · bordo
+            libero per lato: <b>{mm(fit.offsetX)}</b> sx/dx ×{" "}
+            <b>{mm(fit.offsetY)}</b> sopra/sotto
+          </div>
+        )}
 
         {sheetsForThisFit !== undefined && (
           <div className="text-xs text-gray-700">
