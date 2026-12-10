@@ -13,15 +13,22 @@ import {
   parseNum,
 } from "./ui";
 
+// Tipi carta come in VG7 (Magazzino > Carta).
 export const PAPER_FAMILIES = [
-  "Patinata lucida",
-  "Patinata opaca",
-  "Naturale / Uso mano",
+  "Patinata",
+  "Monopatinata",
+  "Usomano",
+  "Naturale",
+  "Editoria",
   "Riciclata",
-  "Goffrata",
-  "Accoppiata / Sintetica",
+  "Marcata",
+  "Colorata",
+  "Metallizzata",
+  "Cartoncino",
+  "Adesiva",
+  "Speciale",
   "Altro",
-];
+]
 
 // Mano (volume specifico, cm³/g) = spessore µm / grammatura g/m².
 // Esempio: uso mano 80 g mano 1,3 → 104 µm.
@@ -332,10 +339,14 @@ function guessFamily(s: string) {
   const t = s.toLowerCase().trim();
   const exact = PAPER_FAMILIES.find((f) => f.toLowerCase() === t);
   if (exact) return exact;
-  if (/lucid|gloss/.test(t)) return "Patinata lucida";
-  if (/opac|matt|silk|satin/.test(t)) return "Patinata opaca";
-  if (/natur|uso mano|offset|usomano/.test(t)) return "Naturale / Uso mano";
+  if (/monopatin/.test(t)) return "Monopatinata";
+  if (/patin|lucid|gloss|opac|matt|silk|satin/.test(t)) return "Patinata";
+  if (/uso ?mano|offset/.test(t)) return "Usomano";
   if (/ricicl|recycl/.test(t)) return "Riciclata";
+  if (/natur/.test(t)) return "Naturale";
+  if (/cartoncin|gc1|gc2|board/.test(t)) return "Cartoncino";
+  if (/adesiv/.test(t)) return "Adesiva";
+  if (/editori|bulk|libro/.test(t)) return "Editoria";
   return "Altro";
 }
 
@@ -344,6 +355,10 @@ function guessFamily(s: string) {
  * Colonne: Nome · Grammatura · Spessore µm · [Tipo] · [Cartiera]
  * Una riga d'intestazione viene riconosciuta e saltata.
  */
+function paperKey(p: { name: string; grammage: number }) {
+  return p.name.trim().toLowerCase() + "|" + p.grammage;
+}
+
 function parseRows(text: string): ParsedRow[] {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
   const out: ParsedRow[] = [];
@@ -370,7 +385,7 @@ function parseRows(text: string): ParsedRow[] {
         grammage: gsm,
         caliperUm: Math.round(cal * 10) / 10,
         family: famS ? guessFamily(famS) : guessFamily(name),
-        manufacturer: manS || undefined,
+        manufacturer: manS || name.match(/\(([^)]+)\)\s*$/)?.[1] || undefined,
       },
     });
   });
@@ -380,20 +395,81 @@ function parseRows(text: string): ParsedRow[] {
 function PaperImport({
   onImport,
   onCancel,
+  existing,
 }: {
   onImport: (papers: Paper[]) => void;
   onCancel: () => void;
+  existing: Paper[];
 }) {
   const [text, setText] = useState("");
+  const [fileErr, setFileErr] = useState<string | null>(null);
   const rows = useMemo(() => parseRows(text), [text]);
-  const ok = rows.filter((r) => r.paper);
+  // Salta le carte già in archivio (stesso nome e grammatura) e i doppioni
+  // interni al file (es. stessa carta in due formati d'acquisto).
+  const { ok, dupCount } = useMemo(() => {
+    const seen = new Set(existing.map((p) => paperKey(p)));
+    const ok: ParsedRow[] = [];
+    let dupCount = 0;
+    for (const r of rows) {
+      if (!r.paper) continue;
+      const k = paperKey(r.paper);
+      if (seen.has(k)) dupCount++;
+      else {
+        seen.add(k);
+        ok.push(r);
+      }
+    }
+    return { ok, dupCount };
+  }, [rows, existing]);
   const bad = rows.filter((r) => r.error);
+
+  const loadFile = async (file: File | undefined) => {
+    setFileErr(null);
+    if (!file) return;
+    const content = await file.text();
+    if (/\.json$/i.test(file.name) || content.trim().startsWith("[")) {
+      try {
+        const data = JSON.parse(content);
+        if (!Array.isArray(data)) throw new Error();
+        // Accetta sia l'export VG7 (nome/grammatura/spessore_um/tipo)
+        // sia il formato interno dell'app (name/grammage/caliperUm/family).
+        const tsv = data
+          .map((x: any) =>
+            [
+              x.nome ?? x.name ?? "",
+              x.grammatura ?? x.grammage ?? "",
+              x.spessore_um ?? x.caliperUm ?? "",
+              x.tipo ?? x.family ?? "",
+              x.cartiera ?? x.manufacturer ?? "",
+            ].join("\t")
+          )
+          .join("\n");
+        setText("Nome\tGrammatura\tSpessore\n" + tsv);
+      } catch {
+        setFileErr("File JSON non riconosciuto: serve un elenco di carte.");
+      }
+    } else {
+      setText(content);
+    }
+  };
 
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-      <div className="text-sm font-semibold text-slate-800">Incolla un elenco da Excel</div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-slate-800">Importa carte</div>
+        <label className="text-xs text-slate-600">
+          Da file (CSV, TXT o JSON):{" "}
+          <input
+            type="file"
+            accept=".csv,.txt,.json,.tsv"
+            onChange={(e) => loadFile(e.target.files?.[0])}
+            className="text-xs file:mr-2 file:rounded-lg file:border-0 file:bg-slate-900 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-white"
+          />
+        </label>
+      </div>
+      {fileErr && <Alert tone="error">{fileErr}</Alert>}
       <p className="text-xs text-slate-600">
-        Copia le colonne da Excel e incollale qui, una carta per riga, in quest'ordine:{" "}
+        Oppure copia le colonne da Excel e incollale qui, una carta per riga, in quest'ordine:{" "}
         <b>Nome</b> · <b>Grammatura</b> · <b>Spessore µm</b> · Tipo (facoltativo) · Cartiera
         (facoltativo). Funziona anche con CSV separato da punto e virgola. Se lo spessore è in
         mm (es. 0,104) viene convertito da solo.
@@ -406,8 +482,13 @@ function PaperImport({
       />
       {rows.length > 0 && (
         <div className="text-xs space-y-1">
-          <div className="text-emerald-700">{ok.length} carte pronte da importare</div>
-          {bad.map((r) => (
+          <div className="text-emerald-700">
+            {ok.length} carte pronte da importare
+            {dupCount > 0 && (
+              <span className="text-slate-500"> · {dupCount} già presenti o doppie, saltate</span>
+            )}
+          </div>
+          {bad.slice(0, 20).map((r) => (
             <div key={r.line} className="text-red-600">
               Riga {r.line}: {r.error} — <span className="font-mono">{r.raw}</span>
             </div>
@@ -528,7 +609,7 @@ export function PaperLibrary({
               setImporting(true);
             }}
           >
-            Incolla da Excel
+            Importa elenco
           </Button>
           <Button variant="ghost" onClick={() => exportCsv(papers)}>
             Esporta CSV
@@ -548,6 +629,7 @@ export function PaperLibrary({
 
       {importing && (
         <PaperImport
+          existing={papers}
           onCancel={() => setImporting(false)}
           onImport={(list) => {
             setPapers((prev) => [...prev, ...list]);

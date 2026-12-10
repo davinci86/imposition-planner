@@ -9,7 +9,9 @@ export function cx(...parts: Array<string | false | null | undefined>) {
 
 /** Converte testo digitato (anche con virgola italiana) in numero. */
 export function parseNum(s: string): number {
-  const n = Number(String(s).trim().replace(/\s/g, "").replace(",", "."));
+  const t = String(s).trim().replace(/\s/g, "").replace(",", ".");
+  if (t === "") return NaN;
+  const n = Number(t);
   return Number.isFinite(n) ? n : NaN;
 }
 

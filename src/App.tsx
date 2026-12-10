@@ -128,13 +128,21 @@ const ISO_SIZES: Record<string, { w: number; h: number }> = {
   A7: { w: 74, h: 105 },
 };
 
+// Fogli macchina in uso in Leonardo (da VG7, 10/12/2026).
 const DEFAULT_SHEETS: Sheet[] = [
-  { id: "sra3", name: "SRA3 (320×450)", w: 320, h: 450 },
-  { id: "a3plus", name: "A3+ (330×488)", w: 330, h: 488 },
-  { id: "50x70", name: "50×70 (500×700)", w: 500, h: 700 },
-  { id: "64x90", name: "64×90 (640×900)", w: 640, h: 900 },
-  { id: "70x100", name: "70×100 (700×1000)", w: 700, h: 1000 },
+  { id: "70x100", name: "70×100", w: 700, h: 1000 },
+  { id: "72x102", name: "72×102", w: 720, h: 1020 },
+  { id: "64x88", name: "64×88", w: 640, h: 880 },
+  { id: "50x70", name: "50×70", w: 500, h: 700 },
+  { id: "dig-32x46-4", name: "32×46,4 digitale", w: 320, h: 464 },
+  { id: "dig-33x48-2", name: "33×48,2 digitale", w: 330, h: 482 },
+  { id: "dig-32x45", name: "32×45 digitale", w: 320, h: 450 },
+  { id: "dig-33x48", name: "33×48 digitale", w: 330, h: 480 },
 ];
+
+// Fogli di default delle versioni ≤ 6.0: se l'utente non li ha mai
+// toccati, al primo avvio vengono sostituiti da quelli di Leonardo.
+const OLD_DEFAULT_SHEET_IDS = ["sra3", "a3plus", "50x70", "64x90", "70x100"];
 
 const LS_KEY = "impo_planner_v59_sheets";
 // Chiave non legata alla versione, così la libreria sopravvive agli
@@ -150,7 +158,7 @@ const EDGE_MARGIN = 0.5;
 const DEFAULT_PAPERS: Paper[] = [
   {
     id: "pat-opaca-170",
-    family: "Patinata opaca",
+    family: "Patinata",
     manufacturer: "",
     name: "Patinata Opaca 170",
     grammage: 170,
@@ -158,7 +166,7 @@ const DEFAULT_PAPERS: Paper[] = [
   },
   {
     id: "pat-opaca-300",
-    family: "Patinata opaca",
+    family: "Patinata",
     manufacturer: "",
     name: "Patinata Opaca 300 (copertina)",
     grammage: 300,
@@ -182,6 +190,8 @@ function loadSheets(): Sheet[] {
     if (!raw) return DEFAULT_SHEETS;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_SHEETS;
+    const ids = parsed.map((x: any) => x?.id).sort().join("|");
+    if (ids === [...OLD_DEFAULT_SHEET_IDS].sort().join("|")) return DEFAULT_SHEETS;
     return parsed;
   } catch {
     return DEFAULT_SHEETS;
@@ -1085,6 +1095,7 @@ export default function App() {
           >
             <div className="space-y-3">
               <FormatPicker
+                productType={productType}
                 w={prodW}
                 h={prodH}
                 onPick={(w, h) => {
