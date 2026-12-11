@@ -967,6 +967,9 @@ export default function App() {
               className="flex items-center rounded-lg bg-white/10 text-sm ml-auto"
               title="Zoom dei disegni del montaggio"
             >
+              <span className="pl-3 pr-1 text-xs font-medium uppercase tracking-wide text-slate-300">
+                Zoom
+              </span>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Math.round((z - ZOOM_STEP) * 100) / 100))}
