@@ -5,7 +5,8 @@
 import React from "react";
 
 const COL = {
-  bleed: "#FDE7C2", // abbondanza (arancio chiaro)
+  bleed: "#F8C8D4", // abbondanza (rosa chiaro, non magenta)
+  bleedEdge: "#E7A1B4", // bordo esterno dell'abbondanza
   piece: "#E8F1FA", // biglietto finito (azzurro chiaro)
   cut: "#0B5EA8", // linea di taglio (blu)
   safe: "#94A3B8", // zona sicura (tratteggio scuro)
@@ -140,7 +141,17 @@ export function SheetDrawing({
         if (dir === 3) { const t = cx + p.contentW - inset; tri = `M${t - a} ${my - h} L${t} ${my} L${t - a} ${my + h}`; }
         return (
           <g key={i}>
-            {bleed > 0 && <rect x={p.x} y={p.y} width={p.unitW} height={p.unitH} fill={COL.bleed} />}
+            {bleed > 0 && (
+              <rect
+                x={p.x}
+                y={p.y}
+                width={p.unitW}
+                height={p.unitH}
+                fill={COL.bleed}
+                stroke={COL.bleedEdge}
+                strokeWidth={Math.max(0.3, W / 900)}
+              />
+            )}
             <rect
               x={cx}
               y={cy}
@@ -231,7 +242,7 @@ export function MontageLegend({ showChosen = true }: { showChosen?: boolean }) {
       </>,
       "Margini del foglio / pinza (non si stampa)",
     ],
-    [<rect x={1} y={1} width={24} height={14} fill={COL.bleed} />, "Abbondanza (si taglia via)"],
+    [<rect x={1.5} y={1.5} width={23} height={13} fill={COL.bleed} stroke={COL.bleedEdge} strokeWidth={1.2} />, "Abbondanza (si taglia via)"],
     [
       <rect x={1.5} y={1.5} width={23} height={13} fill={COL.piece} stroke={COL.cut} strokeWidth={1.4} />,
       "Pezzo finito · bordo blu = linea di taglio",
