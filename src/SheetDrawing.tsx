@@ -9,7 +9,7 @@ const COL = {
   piece: "#DCEBF7", // biglietto finito (azzurro chiaro)
   cut: "#0B5EA8", // linea di taglio (blu)
   safe: "#334155", // zona sicura (tratteggio scuro)
-  head: "#B91C1C", // testa (freccia rossa)
+  head: "#64748B", // testa (freccia grigio ardesia, discreta)
   marks: "#000000",
   chosen: "#047857", // montaggio scelto (verde)
   sheetEdge: "#64748b",
