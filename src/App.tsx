@@ -1975,9 +1975,11 @@ export default function App() {
           onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
           aria-label="Torna su"
           title="Torna su"
-          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full bg-indigo-600 text-white text-xl shadow-lg hover:bg-indigo-700"
+          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-lg bg-indigo-500 text-white shadow-lg hover:bg-indigo-600 flex items-center justify-center"
         >
-          ↑
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 19V5M5 12l7-7 7 7" />
+          </svg>
         </button>
       )}
     </div>
