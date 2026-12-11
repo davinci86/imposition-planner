@@ -5,10 +5,10 @@
 import React from "react";
 
 const COL = {
-  bleed: "#FBD38D", // abbondanza (arancio chiaro)
-  piece: "#DCEBF7", // biglietto finito (azzurro chiaro)
+  bleed: "#FDE7C2", // abbondanza (arancio chiaro)
+  piece: "#E8F1FA", // biglietto finito (azzurro chiaro)
   cut: "#0B5EA8", // linea di taglio (blu)
-  safe: "#334155", // zona sicura (tratteggio scuro)
+  safe: "#94A3B8", // zona sicura (tratteggio scuro)
   head: "#64748B", // testa (freccia grigio ardesia, discreta)
   marks: "#000000",
   chosen: "#047857", // montaggio scelto (verde)
@@ -125,15 +125,19 @@ export function SheetDrawing({
       {slots.map((p, i) => {
         const cx = p.x + bleed;
         const cy = p.y + bleed;
-        const a = Math.max(2, Math.min(p.contentW, p.contentH) * 0.14); // misura freccia
-        const inset = Math.min(3, Math.min(p.contentW, p.contentH) * 0.05);
+        const minSide = Math.min(p.contentW, p.contentH);
+        // Chevron sottile («‹») vicino al lato della testa.
+        const a = Math.max(1.5, minSide * 0.075); // profondità
+        const h = a * 1.15; // mezza apertura
+        const inset = Math.min(5, minSide * 0.09);
+        const headW = Math.max(0.35, minSide * 0.016);
         const mx = cx + p.contentW / 2;
         const my = cy + p.contentH / 2;
         let tri = "";
-        if (dir === 0) tri = `M${mx} ${cy + inset} L${mx - a * 0.6} ${cy + inset + a} L${mx + a * 0.6} ${cy + inset + a} Z`;
-        if (dir === 2) { const b = cy + p.contentH - inset; tri = `M${mx} ${b} L${mx - a * 0.6} ${b - a} L${mx + a * 0.6} ${b - a} Z`; }
-        if (dir === 1) tri = `M${cx + inset} ${my} L${cx + inset + a} ${my - a * 0.6} L${cx + inset + a} ${my + a * 0.6} Z`;
-        if (dir === 3) { const r = cx + p.contentW - inset; tri = `M${r} ${my} L${r - a} ${my - a * 0.6} L${r - a} ${my + a * 0.6} Z`; }
+        if (dir === 0) { const t = cy + inset; tri = `M${mx - h} ${t + a} L${mx} ${t} L${mx + h} ${t + a}`; }
+        if (dir === 2) { const t = cy + p.contentH - inset; tri = `M${mx - h} ${t - a} L${mx} ${t} L${mx + h} ${t - a}`; }
+        if (dir === 1) { const t = cx + inset; tri = `M${t + a} ${my - h} L${t} ${my} L${t + a} ${my + h}`; }
+        if (dir === 3) { const t = cx + p.contentW - inset; tri = `M${t - a} ${my - h} L${t} ${my} L${t - a} ${my + h}`; }
         return (
           <g key={i}>
             {bleed > 0 && <rect x={p.x} y={p.y} width={p.unitW} height={p.unitH} fill={COL.bleed} />}
@@ -144,7 +148,7 @@ export function SheetDrawing({
               height={p.contentH}
               fill={COL.piece}
               stroke={COL.cut}
-              strokeWidth={detail ? Math.max(0.5, W / 450) : Math.max(1, W / 250)}
+              strokeWidth={detail ? Math.max(0.3, W / 800) : Math.max(0.8, W / 300)}
               strokeDasharray={isBack ? `${W / 80} ${W / 160}` : undefined}
             />
             {detail && safety > 0 && p.contentW > 2 * safety && p.contentH > 2 * safety && (
@@ -155,11 +159,11 @@ export function SheetDrawing({
                 height={p.contentH - 2 * safety}
                 fill="none"
                 stroke={COL.safe}
-                strokeWidth={Math.max(0.3, W / 900)}
+                strokeWidth={Math.max(0.2, W / 1300)}
                 strokeDasharray={`${W / 110} ${W / 160}`}
               />
             )}
-            <path d={tri} fill={COL.head} />
+            <path d={tri} fill="none" stroke={COL.head} strokeWidth={headW} strokeLinecap="round" strokeLinejoin="round" />
             {side && (
               <text
                 x={mx}
@@ -229,14 +233,14 @@ export function MontageLegend({ showChosen = true }: { showChosen?: boolean }) {
     ],
     [<rect x={1} y={1} width={24} height={14} fill={COL.bleed} />, "Abbondanza (si taglia via)"],
     [
-      <rect x={1.5} y={1.5} width={23} height={13} fill={COL.piece} stroke={COL.cut} strokeWidth={2} />,
+      <rect x={1.5} y={1.5} width={23} height={13} fill={COL.piece} stroke={COL.cut} strokeWidth={1.4} />,
       "Pezzo finito · bordo blu = linea di taglio",
     ],
     [
       <rect x={3} y={3} width={20} height={10} fill="none" stroke={COL.safe} strokeDasharray="3 2" />,
       "Zona sicura: testi e loghi dentro qui",
     ],
-    [<path d="M13 2 L19 13 L7 13 Z" fill={COL.head} />, "Testa del pezzo (il lato in alto)"],
+    [<path d="M8 11 L13 4 L18 11" fill="none" stroke={COL.head} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />, "Testa del pezzo (il lato in alto)"],
     [
       <g stroke="#000" strokeWidth={1.2}>
         <line x1={4} y1={8} x2={22} y2={8} />
@@ -317,7 +321,7 @@ export function FrontBackPreview({
           ? "Il foglio si gira da destra a sinistra (stessa pinza)"
           : "Il foglio si gira dall'alto in basso (cambia la pinza)"}
         : la <b>testa</b> del retro cade sullo stesso bordo della testa del fronte
-        {turned || backMode === "ribalta" ? ", per questo la freccia è girata." : "."}
+        {turned || backMode === "ribalta" ? ", per questo il segno è girato." : "."}
       </p>
     </div>
   );
