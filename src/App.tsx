@@ -163,6 +163,10 @@ const LS_KEY_PAPERS_LEGACY = "impo_planner_v59_papers";
 
 const EDGE_MARGIN = 0.5;
 
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 2;
+const ZOOM_STEP = 0.25;
+
 // Libreria di partenza: archivio carte di Leonardo da VG7.
 const DEFAULT_PAPERS: Paper[] = VG7_PAPERS;
 const DEFAULT_INTERIOR_PAPER_ID = "vg7-serimax-lecta-80";
@@ -507,6 +511,15 @@ export default function App() {
 
 
   const [zoom, setZoom] = useState(1);
+  const [showTop, setShowTop] = useState(false);
+
+  // Pulsante "torna su": compare dopo un po' di scorrimento.
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 400);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   useEffect(() => {
     saveSheets(sheets);
@@ -846,7 +859,7 @@ export default function App() {
     const coveredAreaM2 = sheetAreaM2 * fit.coverage;
 
     return (
-      <div className="space-y-1">
+      <div className="space-y-1 min-w-0 overflow-x-auto">
         <div className="flex items-center gap-2 text-sm">
           <b className="font-semibold">{label}</b>
           <span className="text-slate-600">
@@ -935,7 +948,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 font-sans text-slate-900">
-      <header className="bg-slate-900 text-white">
+      <header className="sticky top-0 z-40 bg-slate-900 text-white shadow-md">
         <div className="max-w-[1600px] mx-auto px-4 md:px-6 flex flex-wrap items-center gap-x-6 gap-y-2 py-3">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-indigo-500 grid grid-cols-2 grid-rows-2 gap-[2px] p-[5px]">
@@ -949,7 +962,40 @@ export default function App() {
               <div className="text-[11px] text-slate-400">Leonardo S.r.l. · uso interno · v6.1</div>
             </div>
           </div>
-          <nav className="flex gap-1 ml-auto">
+          {view === "calcolo" && (
+            <div
+              className="flex items-center rounded-lg bg-white/10 text-sm ml-auto"
+              title="Zoom dei disegni del montaggio"
+            >
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Math.round((z - ZOOM_STEP) * 100) / 100))}
+                disabled={zoom <= ZOOM_MIN}
+                aria-label="Riduci zoom"
+                className="w-8 h-8 rounded-l-lg text-lg leading-none hover:bg-white/15 disabled:opacity-30"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                title="Torna a 100%"
+                className="min-w-[56px] h-8 px-1 tabular-nums text-slate-200 hover:text-white"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Math.round((z + ZOOM_STEP) * 100) / 100))}
+                disabled={zoom >= ZOOM_MAX}
+                aria-label="Aumenta zoom"
+                className="w-8 h-8 rounded-r-lg text-lg leading-none hover:bg-white/15 disabled:opacity-30"
+              >
+                +
+              </button>
+            </div>
+          )}
+          <nav className={`flex gap-1 ${view === "calcolo" ? "" : "ml-auto"}`}>
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -1003,7 +1049,7 @@ export default function App() {
 
       {view === "calcolo" && (
       <main className="max-w-[1600px] mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-[380px_minmax(0,1fr)] xl:grid-cols-[420px_minmax(0,1fr)] gap-5 items-start">
-        <div className="space-y-4 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:pr-1 pb-4">
+        <div className="space-y-4 lg:sticky lg:top-[76px] lg:max-h-[calc(100vh-92px)] lg:overflow-y-auto lg:pr-1 pb-4">
           <Card title="Prodotto" step={1}>
             <div className="space-y-3">
               <Segmented
@@ -1371,18 +1417,6 @@ export default function App() {
         </div>
 
         <div className="space-y-5 min-w-0">
-          <div className="flex items-center justify-end gap-2 text-xs text-slate-500">
-            Zoom anteprima
-            <input
-              type="range"
-              min={0.5}
-              max={2}
-              step={0.1}
-              value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
-              className="w-32 accent-indigo-600"
-            />
-          </div>
           {productType === "commerciale" && (
             <Card title="Risultato commerciale">
 
@@ -1930,6 +1964,18 @@ export default function App() {
           )}
         </div>
       </main>
+      )}
+
+      {showTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Torna su"
+          title="Torna su"
+          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full bg-indigo-600 text-white text-xl shadow-lg hover:bg-indigo-700"
+        >
+          ↑
+        </button>
       )}
     </div>
   );
