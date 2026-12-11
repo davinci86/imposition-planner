@@ -18,6 +18,7 @@ import {
 import { PaperForm, PaperLibrary, PaperPicker } from "./PaperLibrary";
 import { SheetLibrary } from "./SheetLibrary";
 import { FormatPicker } from "./FormatPicker";
+import { FitComparison } from "./FitComparison";
 import { FrontBackPreview, MontageLegend, SheetDrawing, isTurned } from "./SheetDrawing";
 import { VG7_PAPERS } from "./data/vg7Papers";
 
@@ -846,47 +847,17 @@ export default function App() {
 
     return (
       <div className="space-y-1">
-        <div className="text-xs text-gray-700">
-          {label} · resa: <b>{fit.nUp}</b> ({fit.cols}×{fit.rows}) · copertura:{" "}
-          <b>{pct(fit.coverage)}</b> ({m2(coveredAreaM2)}) · sfrido:{" "}
-          <b>{pct(wasteFraction)}</b> ({m2(wasteAreaM2)})
+        <div className="flex items-center gap-2 text-sm">
+          <b className="font-semibold">{label}</b>
+          <span className="text-slate-600">
+            · {fit.nUp > 0 ? `${fit.nUp} pose` : "non entra"}
+          </span>
           {isUsed && (
-            <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold align-middle">
-              ✓ usato per fogli/passate
+            <span className="rounded bg-emerald-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              ✓ scelto
             </span>
           )}
         </div>
-
-        {fit.nUp > 0 && (
-          <div className="text-xs text-gray-700">
-            Montaggio centrato · ingombro pose {Number(fit.blockW.toFixed(2))}×{mm(fit.blockH)} · bordo
-            libero per lato: <b>{mm(fit.offsetX)}</b> sx/dx ×{" "}
-            <b>{mm(fit.offsetY)}</b> sopra/sotto
-          </div>
-        )}
-
-        {sheetsForThisFit !== undefined && (
-          <div className="text-xs text-gray-700">
-            <div>
-              Con questo montaggio: fogli necessari{" "}
-              <b>{isFinite(sheetsForThisFit) ? sheetsForThisFit : "—"}</b>
-              {passesForThisFit !== undefined && (
-                <>
-                  {" "}
-                  · passate macchina{" "}
-                  <b>{isFinite(passesForThisFit) ? passesForThisFit : "—"}</b>
-                </>
-              )}
-            </div>
-            {isFinite(sheetsForThisFit) && (
-              <div>
-                Consumo carta totale:{" "}
-                <b>{m2(sheetsForThisFit * sheetAreaM2)}</b> · Sfrido totale:{" "}
-                <b>{m2(sheetsForThisFit * wasteAreaM2)}</b>
-              </div>
-            )}
-          </div>
-        )}
 
         <SheetDrawing
           sheet={sheet}
@@ -1606,19 +1577,15 @@ export default function App() {
                         key={ev.sheet.id}
                         className={`p-3 rounded border ${idx === 0 ? "bg-slate-50" : ""}`}
                       >
-                        <div className="text-sm font-medium mb-1">
-                          Foglio macchina: <b>{ev.sheet.name}</b> — {ev.sheet.w}×{ev.sheet.h} mm ·
-                          Montaggio:{" "}
-                          <b>
-                            {ev.bestFit === ev.fitPortrait ? "verticale" : "orizzontale"} (resa{" "}
-                            {ev.nUp})
-                          </b>{" "}
-                          · Fogli necessari:{" "}
-                          <b>{isFinite(ev.sheetsNeeded) ? ev.sheetsNeeded : "—"}</b> · Passate
-                          macchina:{" "}
-                          <b>{isFinite(ev.passesNeeded) ? ev.passesNeeded : "—"}</b> (
-                          {printSidesCommercial === 2 ? "fronte/retro" : "solo fronte"}) · Resa:{" "}
-                          <b>{pct(ev.bestFit.coverage)}</b> · Carta totale: <b>{m2(paperM2(ev))}</b>
+                        <div className="mb-4">
+                          <FitComparison
+                            sheet={ev.sheet}
+                            fitV={ev.fitPortrait}
+                            fitO={ev.fitLandscape}
+                            chosen={ev.bestFit === ev.fitPortrait ? "v" : "o"}
+                            pieces={ev.qty}
+                            sides={printSidesCommercial}
+                          />
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1626,7 +1593,7 @@ export default function App() {
                             artDims={dimsClosed}
                             sheet={ev.sheet}
                             fit={ev.fitPortrait}
-                            label="Montaggio verticale"
+                            label="Verticale"
                             isUsed={ev.bestFit === ev.fitPortrait}
                             sheetsForThisFit={
                               ev.fitPortrait.nUp > 0
@@ -1643,7 +1610,7 @@ export default function App() {
                             artDims={dimsClosed}
                             sheet={ev.sheet}
                             fit={ev.fitLandscape}
-                            label="Montaggio orizzontale"
+                            label="Orizzontale"
                             isUsed={ev.bestFit === ev.fitLandscape}
                             sheetsForThisFit={
                               ev.fitLandscape.nUp > 0
@@ -1678,11 +1645,6 @@ export default function App() {
                           </div>
                         )}
 
-                        <div className="text-xs text-gray-600 mt-1">
-                          Formula fogli: ceil({ev.qty} / {ev.nUp}) · Formula passate:{" "}
-                          {isFinite(ev.sheetsNeeded) ? ev.sheetsNeeded : "—"} ×{" "}
-                          {printSidesCommercial}
-                        </div>
                       </div>
                     ))}
                   </div>
@@ -1794,17 +1756,22 @@ export default function App() {
                               {mm(interiorDims.h)}
                             </div>
 
-                            <div className="text-sm font-medium">
-                              Foglio macchina (best): <b>{best.sheet.name}</b> — {best.sheet.w}×
-                              {best.sheet.h} mm
-                            </div>
+                            <FitComparison
+                              sheet={best.sheet}
+                              fitV={best.fitPortrait}
+                              fitO={best.fitLandscape}
+                              chosen={best.bestFit === best.fitPortrait ? "v" : "o"}
+                              pieces={interiorPieces}
+                              sides={printSidesInt}
+                              piecesLabel="pezzi interni"
+                            />
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               <SheetSVG
                                 artDims={interiorDims}
                                 sheet={best.sheet}
                                 fit={best.fitPortrait}
-                                label="Montaggio verticale"
+                                label="Verticale"
                                 isUsed={best.bestFit === best.fitPortrait}
                                 sheetsForThisFit={
                                   best.fitPortrait.nUp > 0
@@ -1821,7 +1788,7 @@ export default function App() {
                                 artDims={interiorDims}
                                 sheet={best.sheet}
                                 fit={best.fitLandscape}
-                                label="Montaggio orizzontale"
+                                label="Orizzontale"
                                 isUsed={best.bestFit === best.fitLandscape}
                                 sheetsForThisFit={
                                   best.fitLandscape.nUp > 0
@@ -1837,16 +1804,6 @@ export default function App() {
                             </div>
 
                             <MontageLegend />
-
-                            <div className="text-sm">
-                              Fogli necessari (best):{" "}
-                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded : "—"}</b> ·
-                              Formula: ceil({interiorPieces} / {best.nUp}) · Passate macchina:{" "}
-                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded * printSidesInt : "—"}</b>{" "}
-                              ({best.sheetsNeeded} × {printSidesInt} lati) · Resa:{" "}
-                              <b>{pct(best.bestFit.coverage)}</b> · Carta totale:{" "}
-                              <b>{m2(paperM2(best))}</b>
-                            </div>
 
                             <SheetRankingTable list={list} criterion={sortCriterion} />
                           </div>
@@ -1907,17 +1864,22 @@ export default function App() {
                               )}
                             </div>
 
-                            <div className="text-sm font-medium">
-                              Foglio macchina (best): <b>{best.sheet.name}</b> — {best.sheet.w}×
-                              {best.sheet.h} mm
-                            </div>
+                            <FitComparison
+                              sheet={best.sheet}
+                              fitV={best.fitPortrait}
+                              fitO={best.fitLandscape}
+                              chosen={best.bestFit === best.fitPortrait ? "v" : "o"}
+                              pieces={coverPieces}
+                              sides={printSidesCov}
+                              piecesLabel="copertine"
+                            />
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               <SheetSVG
                                 artDims={coverDims}
                                 sheet={best.sheet}
                                 fit={best.fitPortrait}
-                                label="Montaggio verticale"
+                                label="Verticale"
                                 isUsed={best.bestFit === best.fitPortrait}
                                 sheetsForThisFit={
                                   best.fitPortrait.nUp > 0
@@ -1934,7 +1896,7 @@ export default function App() {
                                 artDims={coverDims}
                                 sheet={best.sheet}
                                 fit={best.fitLandscape}
-                                label="Montaggio orizzontale"
+                                label="Orizzontale"
                                 isUsed={best.bestFit === best.fitLandscape}
                                 sheetsForThisFit={
                                   best.fitLandscape.nUp > 0
@@ -1950,16 +1912,6 @@ export default function App() {
                             </div>
 
                             <MontageLegend />
-
-                            <div className="text-sm">
-                              Fogli necessari (best):{" "}
-                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded : "—"}</b> ·
-                              Formula: ceil({coverPieces} / {best.nUp}) · Passate macchina:{" "}
-                              <b>{isFinite(best.sheetsNeeded) ? best.sheetsNeeded * printSidesCov : "—"}</b>{" "}
-                              ({best.sheetsNeeded} × {printSidesCov} lati) · Resa:{" "}
-                              <b>{pct(best.bestFit.coverage)}</b> · Carta totale:{" "}
-                              <b>{m2(paperM2(best))}</b>
-                            </div>
 
                             <SheetRankingTable list={list} criterion={sortCriterion} />
                           </div>
